@@ -1,4 +1,4 @@
-const CACHE_NAME = "mini-python-v10";
+const CACHE_NAME = "mini-python-v11";
 const ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (event) => {
