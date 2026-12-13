@@ -409,4 +409,8 @@ btnGithubLogin.addEventListener("click", () => {
   signInWithProvider(new firebase.auth.GithubAuthProvider());
 });
 
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
 initPython();
