@@ -277,11 +277,8 @@ btnRun.addEventListener("click", runPythonCode);
 const btnAuth = document.getElementById("btn-auth");
 const authModal = document.getElementById("auth-modal");
 const btnAuthClose = document.getElementById("btn-auth-close");
-const authForm = document.getElementById("auth-form");
-const authEmail = document.getElementById("auth-email");
-const authPassword = document.getElementById("auth-password");
+const authUserInfo = document.getElementById("auth-user-info");
 const authError = document.getElementById("auth-error");
-const btnAuthSubmit = document.getElementById("btn-auth-submit");
 const btnAuthLogout = document.getElementById("btn-auth-logout");
 const oauthSection = document.getElementById("oauth-section");
 const btnGoogleLogin = document.getElementById("btn-google-login");
@@ -314,11 +311,9 @@ if (isFirebaseConfigured) {
       btnAuth.textContent = "Synced ✓";
       btnAuth.classList.add("btn-synced");
       btnAuthLogout.classList.remove("hidden");
-      btnAuthSubmit.classList.add("hidden");
       oauthSection.classList.add("hidden");
-      authEmail.value = user.email || "";
-      authEmail.disabled = true;
-      authPassword.closest(".field-label").classList.add("hidden");
+      authUserInfo.textContent = `Signed in as ${user.email || user.displayName || "User"}`;
+      authUserInfo.classList.remove("hidden");
       authModal.classList.add("hidden");
 
       const docRef = fbDb.collection("scripts").doc(user.uid);
@@ -344,10 +339,8 @@ if (isFirebaseConfigured) {
       btnAuth.textContent = "Sign In";
       btnAuth.classList.remove("btn-synced");
       btnAuthLogout.classList.add("hidden");
-      btnAuthSubmit.classList.remove("hidden");
       oauthSection.classList.remove("hidden");
-      authEmail.disabled = false;
-      authPassword.closest(".field-label").classList.remove("hidden");
+      authUserInfo.classList.add("hidden");
     }
   });
 }
@@ -380,30 +373,6 @@ btnAuthClose.addEventListener("click", () => {
 
 authModal.addEventListener("click", (e) => {
   if (e.target === authModal) authModal.classList.add("hidden");
-});
-
-authForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  authError.classList.add("hidden");
-
-  if (!isFirebaseConfigured) {
-    authError.textContent = "Firebase is not configured yet. Paste your FIREBASE_CONFIG in app.js.";
-    authError.classList.remove("hidden");
-    return;
-  }
-
-  btnAuthSubmit.disabled = true;
-  btnAuthSubmit.textContent = "Signing in…";
-  try {
-    await fbAuth.signInWithEmailAndPassword(authEmail.value.trim(), authPassword.value);
-    authPassword.value = "";
-  } catch (err) {
-    authError.textContent = err.message;
-    authError.classList.remove("hidden");
-  } finally {
-    btnAuthSubmit.disabled = false;
-    btnAuthSubmit.textContent = "Sign In";
-  }
 });
 
 btnAuthLogout.addEventListener("click", async () => {
