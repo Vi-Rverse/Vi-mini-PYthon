@@ -1,5 +1,15 @@
 const STORAGE_KEY = "pypocket_saved_code";
 
+// Paste your Firebase config object here (from Firebase Console -> Project Settings)
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDrb4MV90Oeo5NJ_4Maxe4zGFQLMN6Avos",
+  authDomain: "vi-mini-python.firebaseapp.com",
+  projectId: "vi-mini-python",
+  storageBucket: "vi-mini-python.firebasestorage.app",
+  messagingSenderId: "851913085058",
+  appId: "1:851913085058:web:d16424107cf3a60fffe49b"
+};
+
 const EXAMPLES = {
   hello: `# Welcome to PyPocket!
 # Runs real Python 3 in your browser (Desktop & Android).
@@ -97,9 +107,13 @@ const editor = CodeMirror.fromTextArea(document.getElementById("code-editor"), {
 
 editor.setValue(savedCode || EXAMPLES.hello);
 
-// Auto-save code to localStorage
+// Auto-save code to localStorage (and Cloud Firestore if signed in)
+let isRemoteUpdate = false;
 editor.on("change", () => {
   localStorage.setItem(STORAGE_KEY, editor.getValue());
+  if (!isRemoteUpdate) {
+    scheduleCloudSave();
+  }
 });
 
 // Quick-key bar for Android / touch devices
@@ -256,5 +270,174 @@ async function runPythonCode() {
 }
 
 btnRun.addEventListener("click", runPythonCode);
+
+// ==========================================
+// Cloud Sync (Firebase Auth + Firestore)
+// ==========================================
+const btnAuth = document.getElementById("btn-auth");
+const authModal = document.getElementById("auth-modal");
+const btnAuthClose = document.getElementById("btn-auth-close");
+const authForm = document.getElementById("auth-form");
+const authEmail = document.getElementById("auth-email");
+const authPassword = document.getElementById("auth-password");
+const authError = document.getElementById("auth-error");
+const btnAuthSubmit = document.getElementById("btn-auth-submit");
+const btnAuthLogout = document.getElementById("btn-auth-logout");
+const oauthSection = document.getElementById("oauth-section");
+const btnGoogleLogin = document.getElementById("btn-google-login");
+const btnGithubLogin = document.getElementById("btn-github-login");
+
+let fbAuth = null;
+let fbDb = null;
+let currentUser = null;
+let cloudSaveTimer = null;
+let unsubscribeDoc = null;
+
+const isFirebaseConfigured =
+  typeof firebase !== "undefined" &&
+  FIREBASE_CONFIG.apiKey &&
+  FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY";
+
+if (isFirebaseConfigured) {
+  firebase.initializeApp(FIREBASE_CONFIG);
+  fbAuth = firebase.auth();
+  fbDb = firebase.firestore();
+
+  fbAuth.onAuthStateChanged((user) => {
+    currentUser = user;
+    if (unsubscribeDoc) {
+      unsubscribeDoc();
+      unsubscribeDoc = null;
+    }
+
+    if (user) {
+      btnAuth.textContent = "Synced ✓";
+      btnAuth.classList.add("btn-synced");
+      btnAuthLogout.classList.remove("hidden");
+      btnAuthSubmit.classList.add("hidden");
+      oauthSection.classList.add("hidden");
+      authEmail.value = user.email || "";
+      authEmail.disabled = true;
+      authPassword.closest(".field-label").classList.add("hidden");
+      authModal.classList.add("hidden");
+
+      const docRef = fbDb.collection("scripts").doc(user.uid);
+      unsubscribeDoc = docRef.onSnapshot((snap) => {
+        if (snap.exists && typeof snap.data().code === "string") {
+          const remoteCode = snap.data().code;
+          if (remoteCode !== editor.getValue()) {
+            isRemoteUpdate = true;
+            const cursor = editor.getCursor();
+            editor.setValue(remoteCode);
+            editor.setCursor(cursor);
+            isRemoteUpdate = false;
+          }
+        } else if (!snap.exists) {
+          // First sign-in: upload current local code
+          docRef.set({
+            code: editor.getValue(),
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+          });
+        }
+      });
+    } else {
+      btnAuth.textContent = "Sign In";
+      btnAuth.classList.remove("btn-synced");
+      btnAuthLogout.classList.add("hidden");
+      btnAuthSubmit.classList.remove("hidden");
+      oauthSection.classList.remove("hidden");
+      authEmail.disabled = false;
+      authPassword.closest(".field-label").classList.remove("hidden");
+    }
+  });
+}
+
+function scheduleCloudSave() {
+  if (!fbDb || !currentUser) return;
+  btnAuth.textContent = "Saving…";
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(async () => {
+    try {
+      await fbDb.collection("scripts").doc(currentUser.uid).set({
+        code: editor.getValue(),
+        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      btnAuth.textContent = "Synced ✓";
+    } catch (err) {
+      btnAuth.textContent = "Sync Error";
+    }
+  }, 800);
+}
+
+btnAuth.addEventListener("click", () => {
+  authError.classList.add("hidden");
+  authModal.classList.remove("hidden");
+});
+
+btnAuthClose.addEventListener("click", () => {
+  authModal.classList.add("hidden");
+});
+
+authModal.addEventListener("click", (e) => {
+  if (e.target === authModal) authModal.classList.add("hidden");
+});
+
+authForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  authError.classList.add("hidden");
+
+  if (!isFirebaseConfigured) {
+    authError.textContent = "Firebase is not configured yet. Paste your FIREBASE_CONFIG in app.js.";
+    authError.classList.remove("hidden");
+    return;
+  }
+
+  btnAuthSubmit.disabled = true;
+  btnAuthSubmit.textContent = "Signing in…";
+  try {
+    await fbAuth.signInWithEmailAndPassword(authEmail.value.trim(), authPassword.value);
+    authPassword.value = "";
+  } catch (err) {
+    authError.textContent = err.message;
+    authError.classList.remove("hidden");
+  } finally {
+    btnAuthSubmit.disabled = false;
+    btnAuthSubmit.textContent = "Sign In";
+  }
+});
+
+btnAuthLogout.addEventListener("click", async () => {
+  if (fbAuth) {
+    await fbAuth.signOut();
+    authModal.classList.add("hidden");
+  }
+});
+
+async function signInWithProvider(provider) {
+  authError.classList.add("hidden");
+  if (!isFirebaseConfigured) {
+    authError.textContent = "Firebase is not configured yet. Paste your FIREBASE_CONFIG in app.js.";
+    authError.classList.remove("hidden");
+    return;
+  }
+  try {
+    await fbAuth.signInWithPopup(provider);
+  } catch (err) {
+    if (err.code === "auth/popup-blocked") {
+      await fbAuth.signInWithRedirect(provider);
+    } else {
+      authError.textContent = err.message;
+      authError.classList.remove("hidden");
+    }
+  }
+}
+
+btnGoogleLogin.addEventListener("click", () => {
+  signInWithProvider(new firebase.auth.GoogleAuthProvider());
+});
+
+btnGithubLogin.addEventListener("click", () => {
+  signInWithProvider(new firebase.auth.GithubAuthProvider());
+});
 
 initPython();

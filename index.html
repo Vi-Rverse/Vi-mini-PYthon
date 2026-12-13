@@ -42,6 +42,8 @@
 
         <button id="btn-save" class="btn btn-ghost" title="Download .py file">Save</button>
 
+        <button id="btn-auth" class="btn btn-ghost" title="Sign in to sync code across devices">Sign In</button>
+
         <button id="btn-run" class="btn btn-primary" disabled>
           <span class="run-icon">▶</span>
           <span>Run</span>
@@ -97,12 +99,49 @@
     </main>
   </div>
 
+  <!-- Sign-In Modal for Cloud Sync -->
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="auth-title" class="modal-title">Cloud Sync Sign In</h2>
+        <button id="btn-auth-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-subtitle">Sign in to sync your Python code between your PC and Android phone.</p>
+      <form id="auth-form" class="modal-form">
+        <label class="field-label">
+          Email / ID
+          <input id="auth-email" type="email" class="field-input" required autocomplete="email" placeholder="you@example.com" />
+        </label>
+        <label class="field-label">
+          Password
+          <input id="auth-password" type="password" class="field-input" required autocomplete="current-password" placeholder="••••••••" />
+        </label>
+        <p id="auth-error" class="auth-error hidden"></p>
+        <div class="modal-actions">
+          <button type="submit" id="btn-auth-submit" class="btn btn-primary">Sign In</button>
+          <button type="button" id="btn-auth-logout" class="btn btn-ghost hidden">Sign Out</button>
+        </div>
+      </form>
+      <div id="oauth-section" class="oauth-section">
+        <div class="oauth-divider"><span>or</span></div>
+        <div class="oauth-buttons">
+          <button type="button" id="btn-google-login" class="btn btn-ghost">Continue with Google</button>
+          <button type="button" id="btn-github-login" class="btn btn-ghost">Continue with GitHub</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
   <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <!-- Firebase Compat SDKs for Cloud Sync -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
