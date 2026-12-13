@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -86,9 +86,9 @@
         <div class="sidebar-header">
           <span class="sidebar-title">EXPLORER</span>
           <div class="sidebar-actions">
-            <button id="btn-new-file" class="btn-mini" title="New .py file" aria-label="New file">+ File</button>
-            <button id="btn-new-folder" class="btn-mini" title="New folder" aria-label="New folder">+ Dir</button>
-            <button id="btn-import-folder" class="btn-mini" title="Import .py files from folder" aria-label="Import folder">Import</button>
+            <button id="btn-new-file" class="btn-mini" title="Create new .py file" aria-label="New file">+ File</button>
+            <button id="btn-new-folder" class="btn-mini" title="Create new folder" aria-label="New folder">+ Dir</button>
+            <button id="btn-import-folder" class="btn-mini" title="Upload .py files from your PC/device folder" aria-label="Upload folder">Upload</button>
             <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
           </div>
         </div>
@@ -186,6 +186,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>
