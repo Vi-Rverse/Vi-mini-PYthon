@@ -268,13 +268,16 @@ html, body {
 
 /* VS Code-style Explorer Sidebar */
 .sidebar {
-  width: 235px;
+  width: 225px;
+  min-width: 225px;
+  max-width: 225px;
   flex-shrink: 0;
   background: var(--bg-console);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 .sidebar.collapsed {
