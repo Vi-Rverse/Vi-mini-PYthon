@@ -70,6 +70,7 @@ const statusPill = document.getElementById("runtime-status");
 const statusText = statusPill.querySelector(".status-text");
 const btnRun = document.getElementById("btn-run");
 const btnClearOutput = document.getElementById("btn-clear-output");
+const btnManualSave = document.getElementById("btn-manual-save");
 const btnSave = document.getElementById("btn-save");
 const btnOpen = document.getElementById("btn-open");
 const fileInput = document.getElementById("file-input");
@@ -109,10 +110,27 @@ editor.setValue(savedCode || EXAMPLES.hello);
 
 // Auto-save code to localStorage (and Cloud Firestore if signed in)
 let isRemoteUpdate = false;
+function setSaveButtonState(state, titleText) {
+  if (!btnManualSave) return;
+  btnManualSave.classList.remove("is-saved", "needs-save");
+  if (state === "saved") {
+    btnManualSave.classList.add("is-saved");
+    btnManualSave.title = titleText || "All changes saved";
+  } else {
+    btnManualSave.classList.add("needs-save");
+    btnManualSave.title = titleText || "Save now (local / cloud)";
+  }
+}
+
 editor.on("change", () => {
   localStorage.setItem(STORAGE_KEY, editor.getValue());
   if (!isRemoteUpdate) {
-    scheduleCloudSave();
+    if (fbDb && currentUser) {
+      setSaveButtonState("dirty", "Saving…");
+      scheduleCloudSave();
+    } else {
+      setSaveButtonState("saved", "Saved locally");
+    }
   }
 });
 
@@ -345,22 +363,48 @@ if (isFirebaseConfigured) {
   });
 }
 
+async function saveToCloudNow() {
+  localStorage.setItem(STORAGE_KEY, editor.getValue());
+  if (!fbDb || !currentUser) {
+    setSaveButtonState("saved", "Saved locally");
+    return;
+  }
+  if (!navigator.onLine) {
+    btnAuth.textContent = "Offline (Saved locally)";
+    setSaveButtonState("dirty", "Offline — saved locally. Tap to retry cloud sync.");
+    return;
+  }
+  btnAuth.textContent = "Saving…";
+  try {
+    await fbDb.collection("scripts").doc(currentUser.uid).set({
+      code: editor.getValue(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    btnAuth.textContent = "Synced ✓";
+    setSaveButtonState("saved", "Saved locally & to cloud");
+  } catch (err) {
+    btnAuth.textContent = "Local Save Only";
+    setSaveButtonState("dirty", "Cloud sync failed — saved locally. Tap to retry.");
+  }
+}
+
 function scheduleCloudSave() {
   if (!fbDb || !currentUser) return;
   btnAuth.textContent = "Saving…";
   clearTimeout(cloudSaveTimer);
-  cloudSaveTimer = setTimeout(async () => {
-    try {
-      await fbDb.collection("scripts").doc(currentUser.uid).set({
-        code: editor.getValue(),
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      });
-      btnAuth.textContent = "Synced ✓";
-    } catch (err) {
-      btnAuth.textContent = "Sync Error";
-    }
-  }, 800);
+  cloudSaveTimer = setTimeout(saveToCloudNow, 800);
 }
+
+btnManualSave.addEventListener("click", () => {
+  clearTimeout(cloudSaveTimer);
+  saveToCloudNow();
+});
+
+window.addEventListener("online", () => {
+  if (fbDb && currentUser && btnManualSave.classList.contains("needs-save")) {
+    saveToCloudNow();
+  }
+});
 
 btnAuth.addEventListener("click", () => {
   authError.classList.add("hidden");
