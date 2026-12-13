@@ -11,7 +11,7 @@ const FIREBASE_CONFIG = {
 };
 
 const EXAMPLES = {
-  hello: `# Welcome to PyPocket!
+  hello: `# Welcome to mini-PYthon!
 # Runs real Python 3 in your browser (Desktop & Android).
 
 def greet(name):

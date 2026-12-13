@@ -1,7 +1,7 @@
 {
   "id": "/Vi-mini-PYthon/",
-  "name": "PyPocket - Python Editor",
-  "short_name": "PyPocket",
+  "name": "mini-PYthon - Python Editor",
+  "short_name": "mini-PYthon",
   "description": "Web-based Python editor & runner for Desktop and Android",
   "start_url": "./index.html",
   "scope": "./",
