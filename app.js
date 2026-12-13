@@ -1,4 +1,8 @@
-const STORAGE_KEY = "pypocket_saved_code";
+const LEGACY_STORAGE_KEY = "pypocket_saved_code";
+const WORKSPACE_KEY = "mini_python_workspace_v1";
+const MAX_FILE_BYTES = 200 * 1024; // 200 KB max per .py file
+const MAX_WORKSPACE_BYTES = 800 * 1024; // 800 KB total cloud workspace limit
+const IGNORED_DIRS = new Set(["node_modules", ".git", "__pycache__", ".venv", "venv", ".idea", ".vscode"]);
 
 // Paste your Firebase config object here (from Firebase Console -> Project Settings)
 const FIREBASE_CONFIG = {
@@ -81,8 +85,134 @@ const paneEditor = document.getElementById("pane-editor");
 const paneOutput = document.getElementById("pane-output");
 const outputBadge = document.getElementById("output-badge");
 
+// Sidebar Elements
+const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
+const fileSidebar = document.getElementById("file-sidebar");
+const fileTreeEl = document.getElementById("file-tree");
+const btnNewFile = document.getElementById("btn-new-file");
+const btnNewFolder = document.getElementById("btn-new-folder");
+const btnImportFolder = document.getElementById("btn-import-folder");
+const folderInput = document.getElementById("folder-input");
+const activeFilePathEl = document.getElementById("active-file-path");
+
+// Custom Dialog Modal Elements
+const dialogModal = document.getElementById("dialog-modal");
+const dialogTitle = document.getElementById("dialog-title");
+const dialogMessage = document.getElementById("dialog-message");
+const dialogForm = document.getElementById("dialog-form");
+const dialogInput = document.getElementById("dialog-input");
+const btnDialogClose = document.getElementById("btn-dialog-close");
+const btnDialogCancel = document.getElementById("btn-dialog-cancel");
+const btnDialogConfirm = document.getElementById("btn-dialog-confirm");
+
+let activeDialogResolve = null;
+
+function showDialogModal({ title, message, inputDefault = null, confirmText = "Confirm", danger = false }) {
+  return new Promise((resolve) => {
+    activeDialogResolve = resolve;
+    dialogTitle.textContent = title;
+    dialogMessage.textContent = message;
+    btnDialogConfirm.textContent = confirmText;
+    btnDialogConfirm.className = "btn " + (danger ? "btn-danger" : "btn-primary");
+
+    if (inputDefault !== null) {
+      dialogInput.classList.remove("hidden");
+      dialogInput.value = inputDefault;
+      dialogInput.required = true;
+    } else {
+      dialogInput.classList.add("hidden");
+      dialogInput.value = "";
+      dialogInput.required = false;
+    }
+
+    dialogModal.classList.remove("hidden");
+    if (inputDefault !== null) {
+      setTimeout(() => {
+        dialogInput.focus();
+        dialogInput.select();
+      }, 20);
+    }
+  });
+}
+
+function closeDialogModal(result) {
+  dialogModal.classList.add("hidden");
+  if (activeDialogResolve) {
+    const res = activeDialogResolve;
+    activeDialogResolve = null;
+    res(result);
+  }
+}
+
+dialogForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const val = dialogInput.classList.contains("hidden") ? true : dialogInput.value;
+  closeDialogModal(val);
+});
+
+btnDialogCancel.addEventListener("click", () => closeDialogModal(null));
+btnDialogClose.addEventListener("click", () => closeDialogModal(null));
+dialogModal.addEventListener("click", (e) => {
+  if (e.target === dialogModal) closeDialogModal(null);
+});
+
+// ==========================================
+// Workspace State (Multi-File + Offline Queue)
+// ==========================================
+function loadWorkspace() {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.files && Object.keys(parsed.files).length > 0) {
+        return {
+          activePath: parsed.activePath && parsed.files[parsed.activePath]
+            ? parsed.activePath
+            : Object.keys(parsed.files)[0],
+          folders: Array.isArray(parsed.folders) ? parsed.folders : [],
+          files: parsed.files,
+          needsSync: Boolean(parsed.needsSync)
+        };
+      }
+    }
+  } catch (_) {}
+
+  const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+  return {
+    activePath: "main.py",
+    folders: [],
+    files: { "main.py": legacy || EXAMPLES.hello },
+    needsSync: false
+  };
+}
+
+let workspace = loadWorkspace();
+let selectedFolder = "";
+const collapsedFolders = new Set();
+
+function persistWorkspaceLocally() {
+  localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+}
+
+function getWorkspaceByteSize(filesObj = workspace.files) {
+  let total = 0;
+  for (const content of Object.values(filesObj)) {
+    total += new Blob([content]).size;
+  }
+  return total;
+}
+
+// Start with sidebar collapsed on mobile screens
+if (window.innerWidth <= 768) {
+  fileSidebar.classList.add("collapsed");
+}
+
+btnToggleSidebar.addEventListener("click", () => {
+  fileSidebar.classList.toggle("collapsed");
+  editor.refresh();
+});
+
 // Initialize CodeMirror
-const savedCode = localStorage.getItem(STORAGE_KEY);
 const editor = CodeMirror.fromTextArea(document.getElementById("code-editor"), {
   mode: "python",
   theme: "material-darker",
@@ -106,38 +236,306 @@ const editor = CodeMirror.fromTextArea(document.getElementById("code-editor"), {
   }
 });
 
-editor.setValue(savedCode || EXAMPLES.hello);
-
-// Auto-save code to localStorage (and Cloud Firestore if signed in)
 let isRemoteUpdate = false;
-function setSaveButtonState(state, titleText) {
+function setEditorValueSilently(code) {
+  isRemoteUpdate = true;
+  const cursor = editor.getCursor();
+  editor.setValue(code);
+  editor.setCursor(cursor);
+  isRemoteUpdate = false;
+}
+
+setEditorValueSilently(workspace.files[workspace.activePath] || "");
+activeFilePathEl.textContent = workspace.activePath;
+
+function refreshSaveButtonUI() {
   if (!btnManualSave) return;
   btnManualSave.classList.remove("is-saved", "needs-save");
-  if (state === "saved") {
-    btnManualSave.classList.add("is-saved");
-    btnManualSave.title = titleText || "All changes saved";
-  } else {
+  if (workspace.needsSync) {
     btnManualSave.classList.add("needs-save");
-    btnManualSave.title = titleText || "Save now (local / cloud)";
+    btnManualSave.title = navigator.onLine
+      ? "Unsaved cloud changes — tap to save now"
+      : "Offline — saved locally. Tap to retry cloud sync.";
+  } else {
+    btnManualSave.classList.add("is-saved");
+    btnManualSave.title = "All changes saved";
   }
 }
 
+refreshSaveButtonUI();
+
 editor.on("change", () => {
-  localStorage.setItem(STORAGE_KEY, editor.getValue());
-  if (!isRemoteUpdate) {
-    if (fbDb && currentUser) {
-      setSaveButtonState("dirty", "Saving…");
-      scheduleCloudSave();
-    } else {
-      setSaveButtonState("saved", "Saved locally");
+  if (isRemoteUpdate) return;
+  workspace.files[workspace.activePath] = editor.getValue();
+  workspace.needsSync = Boolean(fbDb && currentUser);
+  persistWorkspaceLocally();
+  refreshSaveButtonUI();
+  if (fbDb && currentUser) {
+    scheduleCloudSave();
+  }
+});
+
+// ==========================================
+// VS Code-style File Tree Rendering & Actions
+// ==========================================
+function switchActiveFile(path) {
+  if (!workspace.files.hasOwnProperty(path)) return;
+  workspace.activePath = path;
+  const slashIdx = path.lastIndexOf("/");
+  selectedFolder = slashIdx !== -1 ? path.slice(0, slashIdx) : "";
+  activeFilePathEl.textContent = path;
+  setEditorValueSilently(workspace.files[path]);
+  persistWorkspaceLocally();
+  renderFileTree();
+
+  if (window.innerWidth <= 768) {
+    fileSidebar.classList.add("collapsed");
+    switchMobilePane("editor");
+  }
+}
+
+function renderFileTree() {
+  fileTreeEl.innerHTML = "";
+  const folderSet = new Set(workspace.folders);
+  for (const path of Object.keys(workspace.files)) {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      folderSet.add(parts.slice(0, i).join("/"));
     }
   }
+
+  const allFolders = Array.from(folderSet).sort();
+  const rootFiles = Object.keys(workspace.files)
+    .filter((p) => !p.includes("/"))
+    .sort();
+
+  function createFileRow(path, depth) {
+    const row = document.createElement("div");
+    row.className = "tree-item" + (path === workspace.activePath ? " active" : "");
+    row.style.paddingLeft = `${12 + depth * 14}px`;
+
+    const name = path.includes("/") ? path.slice(path.lastIndexOf("/") + 1) : path;
+    const label = document.createElement("span");
+    label.className = "tree-label";
+    label.textContent = `🐍 ${name}`;
+    row.appendChild(label);
+
+    if (Object.keys(workspace.files).length > 1) {
+      const del = document.createElement("button");
+      del.className = "tree-delete";
+      del.title = `Delete ${name}`;
+      del.textContent = "×";
+      del.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const confirmed = await showDialogModal({
+          title: "Delete File",
+          message: `Are you sure you want to delete "${path}"? This cannot be undone.`,
+          confirmText: "Delete",
+          danger: true
+        });
+        if (!confirmed) return;
+        delete workspace.files[path];
+        if (workspace.activePath === path) {
+          workspace.activePath = Object.keys(workspace.files)[0];
+          activeFilePathEl.textContent = workspace.activePath;
+          setEditorValueSilently(workspace.files[workspace.activePath]);
+        }
+        workspace.needsSync = Boolean(fbDb && currentUser);
+        persistWorkspaceLocally();
+        refreshSaveButtonUI();
+        renderFileTree();
+        if (fbDb && currentUser) scheduleCloudSave();
+      });
+      row.appendChild(del);
+    }
+
+    row.addEventListener("click", () => switchActiveFile(path));
+    return row;
+  }
+
+  // Render folders and their files
+  for (const folder of allFolders) {
+    const depth = folder.split("/").length - 1;
+    const isCollapsed = collapsedFolders.has(folder);
+    const folderRow = document.createElement("div");
+    folderRow.className = "tree-item" + (selectedFolder === folder ? " folder-selected" : "");
+    folderRow.style.paddingLeft = `${10 + depth * 14}px`;
+
+    const folderName = folder.includes("/") ? folder.slice(folder.lastIndexOf("/") + 1) : folder;
+    const label = document.createElement("span");
+    label.className = "tree-label";
+    label.textContent = `${isCollapsed ? "▸" : "▾"} 📁 ${folderName}`;
+    folderRow.appendChild(label);
+
+    const del = document.createElement("button");
+    del.className = "tree-delete";
+    del.title = `Delete folder ${folderName}`;
+    del.textContent = "×";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const confirmed = await showDialogModal({
+        title: "Delete Folder",
+        message: `Are you sure you want to delete folder "${folder}" and all .py files inside it?`,
+        confirmText: "Delete",
+        danger: true
+      });
+      if (!confirmed) return;
+      workspace.folders = workspace.folders.filter((f) => f !== folder && !f.startsWith(folder + "/"));
+      for (const p of Object.keys(workspace.files)) {
+        if (p.startsWith(folder + "/")) delete workspace.files[p];
+      }
+      if (Object.keys(workspace.files).length === 0) {
+        workspace.files["main.py"] = EXAMPLES.hello;
+      }
+      if (!workspace.files[workspace.activePath]) {
+        workspace.activePath = Object.keys(workspace.files)[0];
+        activeFilePathEl.textContent = workspace.activePath;
+        setEditorValueSilently(workspace.files[workspace.activePath]);
+      }
+      if (selectedFolder === folder) selectedFolder = "";
+      workspace.needsSync = Boolean(fbDb && currentUser);
+      persistWorkspaceLocally();
+      refreshSaveButtonUI();
+      renderFileTree();
+      if (fbDb && currentUser) scheduleCloudSave();
+    });
+    folderRow.appendChild(del);
+
+    folderRow.addEventListener("click", () => {
+      selectedFolder = folder;
+      if (collapsedFolders.has(folder)) {
+        collapsedFolders.delete(folder);
+      } else {
+        collapsedFolders.add(folder);
+      }
+      renderFileTree();
+    });
+    fileTreeEl.appendChild(folderRow);
+
+    if (!isCollapsed) {
+      const folderFiles = Object.keys(workspace.files)
+        .filter((p) => p.startsWith(folder + "/") && !p.slice(folder.length + 1).includes("/"))
+        .sort();
+      for (const fPath of folderFiles) {
+        fileTreeEl.appendChild(createFileRow(fPath, depth + 1));
+      }
+    }
+  }
+
+  // Render root files
+  for (const rPath of rootFiles) {
+    fileTreeEl.appendChild(createFileRow(rPath, 0));
+  }
+}
+
+renderFileTree();
+
+btnNewFile.addEventListener("click", async () => {
+  const prefix = selectedFolder ? selectedFolder + "/" : "";
+  let name = await showDialogModal({
+    title: "Create Python File",
+    message: `Enter a file name to create in "${selectedFolder || "root"}":`,
+    inputDefault: "script.py",
+    confirmText: "Create"
+  });
+  if (!name) return;
+  name = name.trim().replace(/^[\\/]+/, "");
+  if (!name) return;
+  if (!name.toLowerCase().endsWith(".py")) name += ".py";
+  const fullPath = prefix + name;
+  if (!workspace.files.hasOwnProperty(fullPath)) {
+    workspace.files[fullPath] = `# ${name}\n`;
+  }
+  workspace.needsSync = Boolean(fbDb && currentUser);
+  switchActiveFile(fullPath);
+  refreshSaveButtonUI();
+  if (fbDb && currentUser) scheduleCloudSave();
+});
+
+btnNewFolder.addEventListener("click", async () => {
+  let name = await showDialogModal({
+    title: "Create Folder",
+    message: "Enter a name for the new folder:",
+    inputDefault: "Lab1",
+    confirmText: "Create"
+  });
+  if (!name) return;
+  name = name.trim().replace(/[\\]+/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!name) return;
+  if (!workspace.folders.includes(name)) {
+    workspace.folders.push(name);
+  }
+  selectedFolder = name;
+  collapsedFolders.delete(name);
+  workspace.needsSync = Boolean(fbDb && currentUser);
+  persistWorkspaceLocally();
+  refreshSaveButtonUI();
+  renderFileTree();
+  if (fbDb && currentUser) scheduleCloudSave();
+});
+
+// Strict .py-only & size-filtered folder import
+btnImportFolder.addEventListener("click", () => folderInput.click());
+folderInput.addEventListener("change", async (e) => {
+  const picked = Array.from(e.target.files || []);
+  e.target.value = "";
+  if (picked.length === 0) return;
+
+  let imported = 0;
+  let skipped = 0;
+  let currentBytes = getWorkspaceByteSize();
+  let firstImportedPath = null;
+
+  for (const file of picked) {
+    const relPath = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
+    const segments = relPath.split("/");
+    if (segments.some((seg) => IGNORED_DIRS.has(seg))) {
+      skipped++;
+      continue;
+    }
+    if (!file.name.toLowerCase().endsWith(".py")) {
+      skipped++;
+      continue;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      skipped++;
+      continue;
+    }
+    if (currentBytes + file.size > MAX_WORKSPACE_BYTES) {
+      skipped++;
+      continue;
+    }
+
+    const text = await file.text();
+    workspace.files[relPath] = text;
+    currentBytes += file.size;
+    imported++;
+    if (!firstImportedPath) firstImportedPath = relPath;
+
+    const slashIdx = relPath.lastIndexOf("/");
+    if (slashIdx !== -1) {
+      const folder = relPath.slice(0, slashIdx);
+      if (!workspace.folders.includes(folder)) workspace.folders.push(folder);
+    }
+  }
+
+  if (imported > 0) {
+    workspace.needsSync = Boolean(fbDb && currentUser);
+    switchActiveFile(firstImportedPath);
+    refreshSaveButtonUI();
+    if (fbDb && currentUser) scheduleCloudSave();
+  }
+
+  appendConsole(
+    `Imported ${imported} .py file(s)` + (skipped > 0 ? ` (skipped ${skipped} non-.py or >200KB file(s)).\n` : ".\n"),
+    "log-info"
+  );
 });
 
 // Quick-key bar for Android / touch devices
 document.querySelectorAll(".qkey").forEach((btn) => {
   btn.addEventListener("pointerdown", (e) => {
-    e.preventDefault(); // Keep keyboard open & editor focused
+    e.preventDefault();
     const text = btn.getAttribute("data-insert");
     editor.replaceSelection(text, "end");
     editor.focus();
@@ -192,13 +590,16 @@ examplesSelect.addEventListener("change", (e) => {
   e.target.value = "";
 });
 
-// Save .py file
+// Download active .py file
 btnSave.addEventListener("click", () => {
+  const fileName = workspace.activePath.includes("/")
+    ? workspace.activePath.slice(workspace.activePath.lastIndexOf("/") + 1)
+    : workspace.activePath;
   const blob = new Blob([editor.getValue()], { type: "text/x-python" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "main.py";
+  a.download = fileName || "main.py";
   a.click();
   URL.revokeObjectURL(url);
 });
@@ -207,19 +608,47 @@ btnSave.addEventListener("click", () => {
 btnOpen.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", (e) => {
   const file = e.target.files[0];
+  e.target.value = "";
   if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".py")) {
+    appendConsole(`Skipped "${file.name}": only .py files are allowed.\n`, "log-stderr");
+    return;
+  }
+  if (file.size > MAX_FILE_BYTES) {
+    appendConsole(`Skipped "${file.name}": file exceeds 200 KB limit.\n`, "log-stderr");
+    return;
+  }
   const reader = new FileReader();
   reader.onload = (ev) => {
-    editor.setValue(ev.target.result);
-    switchMobilePane("editor");
+    workspace.files[file.name] = ev.target.result;
+    workspace.needsSync = Boolean(fbDb && currentUser);
+    switchActiveFile(file.name);
+    refreshSaveButtonUI();
+    if (fbDb && currentUser) scheduleCloudSave();
   };
   reader.readAsText(file);
-  e.target.value = "";
 });
 
-// Pyodide Runtime Setup
+// ==========================================
+// Pyodide Runtime Setup + Multi-File Import
+// ==========================================
 let pyodide = null;
 let isRunning = false;
+
+function syncWorkspaceToPyodideFS() {
+  const root = "/home/pyodide";
+  for (const [relPath, content] of Object.entries(workspace.files)) {
+    const parts = relPath.split("/");
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur += "/" + parts[i];
+      try {
+        pyodide.FS.mkdir(cur);
+      } catch (_) {}
+    }
+    pyodide.FS.writeFile(`${root}/${relPath}`, content, { encoding: "utf8" });
+  }
+}
 
 async function initPython() {
   try {
@@ -228,7 +657,6 @@ async function initPython() {
       stderr: (text) => appendConsole(text + "\n", "log-stderr")
     });
 
-    // Bridge Python input() to browser prompt + console echo
     pyodide.globals.set("_js_prompt", (msg) => {
       const promptText = msg ? String(msg) : "";
       const val = window.prompt(promptText);
@@ -240,7 +668,7 @@ async function initPython() {
     });
 
     await pyodide.runPythonAsync(`
-import builtins
+import builtins, os, sys, importlib
 def _custom_input(prompt=""):
     return _js_prompt(prompt)
 builtins.input = _custom_input
@@ -275,6 +703,26 @@ async function runPythonCode() {
   const start = performance.now();
 
   try {
+    syncWorkspaceToPyodideFS();
+    const activeDir = workspace.activePath.includes("/")
+      ? "/home/pyodide/" + workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
+      : "/home/pyodide";
+
+    pyodide.globals.set("_active_dir", activeDir);
+    await pyodide.runPythonAsync(`
+import os, sys, importlib
+os.chdir(_active_dir)
+if "/home/pyodide" not in sys.path:
+    sys.path.insert(0, "/home/pyodide")
+if _active_dir not in sys.path:
+    sys.path.insert(0, _active_dir)
+importlib.invalidate_caches()
+for _mod_name, _mod in list(sys.modules.items()):
+    _mod_file = getattr(_mod, "__file__", None) or ""
+    if _mod_file.startswith("/home/pyodide"):
+        del sys.modules[_mod_name]
+`);
+
     await pyodide.runPythonAsync(code);
     const elapsed = ((performance.now() - start) / 1000).toFixed(2);
     appendConsole(`\n--- Finished in ${elapsed}s ---\n`, "log-info");
@@ -326,7 +774,7 @@ if (isFirebaseConfigured) {
     }
 
     if (user) {
-      btnAuth.textContent = "Synced ✓";
+      btnAuth.textContent = workspace.needsSync ? "Unsaved" : "Synced ✓";
       btnAuth.classList.add("btn-synced");
       btnAuthLogout.classList.remove("hidden");
       oauthSection.classList.add("hidden");
@@ -336,21 +784,45 @@ if (isFirebaseConfigured) {
 
       const docRef = fbDb.collection("scripts").doc(user.uid);
       unsubscribeDoc = docRef.onSnapshot((snap) => {
-        if (snap.exists && typeof snap.data().code === "string") {
-          const remoteCode = snap.data().code;
-          if (remoteCode !== editor.getValue()) {
-            isRemoteUpdate = true;
-            const cursor = editor.getCursor();
-            editor.setValue(remoteCode);
-            editor.setCursor(cursor);
-            isRemoteUpdate = false;
+        if (workspace.needsSync) {
+          saveToCloudNow();
+          return;
+        }
+        if (snap.exists) {
+          const data = snap.data();
+          if (data.files && typeof data.files === "object" && Object.keys(data.files).length > 0) {
+            const remoteStr = JSON.stringify({ files: data.files, folders: data.folders || [] });
+            const localStr = JSON.stringify({ files: workspace.files, folders: workspace.folders });
+            if (remoteStr !== localStr) {
+              workspace.files = data.files;
+              workspace.folders = Array.isArray(data.folders) ? data.folders : [];
+              if (!workspace.files[workspace.activePath]) {
+                workspace.activePath = data.activePath && workspace.files[data.activePath]
+                  ? data.activePath
+                  : Object.keys(workspace.files)[0];
+              }
+              workspace.needsSync = false;
+              persistWorkspaceLocally();
+              activeFilePathEl.textContent = workspace.activePath;
+              setEditorValueSilently(workspace.files[workspace.activePath] || "");
+              renderFileTree();
+              refreshSaveButtonUI();
+            }
+          } else if (typeof data.code === "string") {
+            // Backward compatibility with single-file cloud docs
+            if (data.code !== workspace.files["main.py"]) {
+              workspace.files["main.py"] = data.code;
+              workspace.activePath = "main.py";
+              workspace.needsSync = false;
+              persistWorkspaceLocally();
+              activeFilePathEl.textContent = "main.py";
+              setEditorValueSilently(data.code);
+              renderFileTree();
+              refreshSaveButtonUI();
+            }
           }
-        } else if (!snap.exists) {
-          // First sign-in: upload current local code
-          docRef.set({
-            code: editor.getValue(),
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-          });
+        } else {
+          saveToCloudNow();
         }
       });
     } else {
@@ -359,32 +831,52 @@ if (isFirebaseConfigured) {
       btnAuthLogout.classList.add("hidden");
       oauthSection.classList.remove("hidden");
       authUserInfo.classList.add("hidden");
+      refreshSaveButtonUI();
     }
   });
 }
 
 async function saveToCloudNow() {
-  localStorage.setItem(STORAGE_KEY, editor.getValue());
+  persistWorkspaceLocally();
   if (!fbDb || !currentUser) {
-    setSaveButtonState("saved", "Saved locally");
+    workspace.needsSync = false;
+    persistWorkspaceLocally();
+    refreshSaveButtonUI();
     return;
   }
   if (!navigator.onLine) {
-    btnAuth.textContent = "Offline (Saved locally)";
-    setSaveButtonState("dirty", "Offline — saved locally. Tap to retry cloud sync.");
+    btnAuth.textContent = "Offline";
+    workspace.needsSync = true;
+    persistWorkspaceLocally();
+    refreshSaveButtonUI();
     return;
   }
+  if (getWorkspaceByteSize() > MAX_WORKSPACE_BYTES) {
+    btnAuth.textContent = "Too Large";
+    workspace.needsSync = true;
+    persistWorkspaceLocally();
+    refreshSaveButtonUI();
+    appendConsole("Cloud sync skipped: total workspace exceeds 800 KB limit.\n", "log-stderr");
+    return;
+  }
+
   btnAuth.textContent = "Saving…";
   try {
     await fbDb.collection("scripts").doc(currentUser.uid).set({
-      code: editor.getValue(),
+      activePath: workspace.activePath,
+      folders: workspace.folders,
+      files: workspace.files,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
+    workspace.needsSync = false;
+    persistWorkspaceLocally();
     btnAuth.textContent = "Synced ✓";
-    setSaveButtonState("saved", "Saved locally & to cloud");
+    refreshSaveButtonUI();
   } catch (err) {
-    btnAuth.textContent = "Local Save Only";
-    setSaveButtonState("dirty", "Cloud sync failed — saved locally. Tap to retry.");
+    workspace.needsSync = true;
+    persistWorkspaceLocally();
+    btnAuth.textContent = "Local Save";
+    refreshSaveButtonUI();
   }
 }
 
@@ -401,8 +893,15 @@ btnManualSave.addEventListener("click", () => {
 });
 
 window.addEventListener("online", () => {
-  if (fbDb && currentUser && btnManualSave.classList.contains("needs-save")) {
+  if (fbDb && currentUser && workspace.needsSync) {
     saveToCloudNow();
+  }
+});
+
+window.addEventListener("offline", () => {
+  if (fbDb && currentUser) {
+    btnAuth.textContent = "Offline";
+    refreshSaveButtonUI();
   }
 });
 

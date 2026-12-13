@@ -20,6 +20,11 @@
     <!-- Top Header / Toolbar -->
     <header class="topbar">
       <div class="brand">
+        <button id="btn-toggle-sidebar" class="btn btn-icon btn-ghost" title="Toggle Files" aria-label="Toggle Files">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+        </button>
         <img src="icon-192.png" alt="mini-PYthon" width="28" height="28" class="brand-logo" />
         <span class="brand-name">mini-PYthon</span>
         <span id="runtime-status" class="status-pill status-loading" title="Python WebAssembly Runtime">
@@ -76,8 +81,25 @@
 
     <!-- Main Workspace -->
     <main class="workspace">
+      <!-- VS Code-style File Explorer Sidebar -->
+      <aside id="file-sidebar" class="sidebar" aria-label="File Explorer">
+        <div class="sidebar-header">
+          <span class="sidebar-title">EXPLORER</span>
+          <div class="sidebar-actions">
+            <button id="btn-new-file" class="btn-mini" title="New .py file" aria-label="New file">+ File</button>
+            <button id="btn-new-folder" class="btn-mini" title="New folder" aria-label="New folder">+ Dir</button>
+            <button id="btn-import-folder" class="btn-mini" title="Import .py files from folder" aria-label="Import folder">Import</button>
+            <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
+          </div>
+        </div>
+        <div id="file-tree" class="file-tree"></div>
+      </aside>
+
       <!-- Editor Pane -->
       <section id="pane-editor" class="pane pane-editor active">
+        <div class="active-file-bar">
+          <span id="active-file-path" class="active-file-path">main.py</span>
+        </div>
         <div class="editor-container">
           <textarea id="code-editor"></textarea>
         </div>
@@ -133,6 +155,24 @@
       <div class="modal-actions">
         <button type="button" id="btn-auth-logout" class="btn btn-ghost hidden">Sign Out</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Confirmation / Input Modal for Files & Folders -->
+  <div id="dialog-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="dialog-title" class="modal-title">Confirm</h2>
+        <button id="btn-dialog-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p id="dialog-message" class="modal-subtitle"></p>
+      <form id="dialog-form" class="modal-form">
+        <input id="dialog-input" type="text" class="field-input hidden" autocomplete="off" />
+        <div class="modal-actions">
+          <button type="button" id="btn-dialog-cancel" class="btn btn-ghost">Cancel</button>
+          <button type="submit" id="btn-dialog-confirm" class="btn btn-primary">Confirm</button>
+        </div>
+      </form>
     </div>
   </div>
 
