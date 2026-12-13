@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>PyPocket — Python Editor</title>
+  <link rel="manifest" href="manifest.json" />
+
+  <!-- CodeMirror 5 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header / Toolbar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">Py</span>
+        <span class="brand-name">PyPocket</span>
+        <span id="runtime-status" class="status-pill status-loading" title="Python WebAssembly Runtime">
+          <span class="status-dot"></span>
+          <span class="status-text">Loading Python…</span>
+        </span>
+      </div>
+
+      <div class="toolbar-actions">
+        <select id="examples-select" class="select-input" aria-label="Load example">
+          <option value="">Examples…</option>
+          <option value="hello">Hello World</option>
+          <option value="input">Interactive Input</option>
+          <option value="fibonacci">Fibonacci</option>
+          <option value="datastructures">Lists &amp; Dicts</option>
+          <option value="math">Math &amp; Stats</option>
+        </select>
+
+        <button id="btn-open" class="btn btn-ghost" title="Open .py file">Open</button>
+        <input id="file-input" type="file" accept=".py,.txt" hidden />
+
+        <button id="btn-save" class="btn btn-ghost" title="Download .py file">Save</button>
+
+        <button id="btn-run" class="btn btn-primary" disabled>
+          <span class="run-icon">▶</span>
+          <span>Run</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Mobile View Switcher (hidden on desktop) -->
+    <nav class="mobile-tabs" aria-label="View switcher">
+      <button id="tab-editor" class="mobile-tab active" data-pane="editor">Code</button>
+      <button id="tab-output" class="mobile-tab" data-pane="output">
+        Output <span id="output-badge" class="badge hidden"></span>
+      </button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Editor Pane -->
+      <section id="pane-editor" class="pane pane-editor active">
+        <div class="editor-container">
+          <textarea id="code-editor"></textarea>
+        </div>
+
+        <!-- Touch-friendly Quick Symbol Bar (especially helpful on Android) -->
+        <div class="quick-bar" role="toolbar" aria-label="Quick Python symbols">
+          <button type="button" class="qkey qkey-wide" data-insert="    ">Tab</button>
+          <button type="button" class="qkey" data-insert=":">:</button>
+          <button type="button" class="qkey" data-insert="(">(</button>
+          <button type="button" class="qkey" data-insert=")">)</button>
+          <button type="button" class="qkey" data-insert="[">[</button>
+          <button type="button" class="qkey" data-insert="]">]</button>
+          <button type="button" class="qkey" data-insert="{">{</button>
+          <button type="button" class="qkey" data-insert="}">}</button>
+          <button type="button" class="qkey" data-insert='"'>"</button>
+          <button type="button" class="qkey" data-insert="'">'</button>
+          <button type="button" class="qkey" data-insert="=">=</button>
+          <button type="button" class="qkey" data-insert="#">#</button>
+          <button type="button" class="qkey" data-insert="_">_</button>
+          <button type="button" class="qkey" data-insert="->">-&gt;</button>
+        </div>
+      </section>
+
+      <!-- Output / Console Pane -->
+      <section id="pane-output" class="pane pane-output">
+        <div class="pane-header">
+          <span class="pane-title">Console Output</span>
+          <div class="pane-actions">
+            <button id="btn-clear-output" class="btn btn-xs btn-ghost">Clear</button>
+          </div>
+        </div>
+        <div id="console-output" class="console-output" aria-live="polite"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Scripts -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
