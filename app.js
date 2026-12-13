@@ -107,13 +107,14 @@ const btnDialogConfirm = document.getElementById("btn-dialog-confirm");
 
 let activeDialogResolve = null;
 
-function showDialogModal({ title, message, inputDefault = null, confirmText = "Confirm", danger = false }) {
+function showDialogModal({ title, message, inputDefault = null, confirmText = "Confirm", danger = false, hideCancel = false }) {
   return new Promise((resolve) => {
     activeDialogResolve = resolve;
     dialogTitle.textContent = title;
     dialogMessage.textContent = message;
     btnDialogConfirm.textContent = confirmText;
     btnDialogConfirm.className = "btn " + (danger ? "btn-danger" : "btn-primary");
+    btnDialogCancel.classList.toggle("hidden", hideCancel);
 
     if (inputDefault !== null) {
       dialogInput.classList.remove("hidden");
@@ -430,12 +431,45 @@ function renderFileTree() {
 
 renderFileTree();
 
+function getAllFolderSet() {
+  const set = new Set(workspace.folders);
+  for (const path of Object.keys(workspace.files)) {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      set.add(parts.slice(0, i).join("/"));
+    }
+  }
+  return set;
+}
+
+function getUniqueFolderName(baseName) {
+  const existing = getAllFolderSet();
+  if (!existing.has(baseName)) return baseName;
+  let n = 1;
+  while (existing.has(`${baseName}(${n})`)) n++;
+  return `${baseName}(${n})`;
+}
+
+function getUniqueFileName(prefix, baseFile) {
+  const dotIdx = baseFile.lastIndexOf(".");
+  const stem = dotIdx !== -1 ? baseFile.slice(0, dotIdx) : baseFile;
+  const ext = dotIdx !== -1 ? baseFile.slice(dotIdx) : "";
+  let candidate = baseFile;
+  let n = 1;
+  while (workspace.files.hasOwnProperty(prefix + candidate)) {
+    candidate = `${stem}(${n})${ext}`;
+    n++;
+  }
+  return candidate;
+}
+
 btnNewFile.addEventListener("click", async () => {
   const prefix = selectedFolder ? selectedFolder + "/" : "";
+  const suggested = getUniqueFileName(prefix, "script.py");
   let name = await showDialogModal({
     title: "Create Python File",
-    message: `Enter a file name to create in "${selectedFolder || "root"}":`,
-    inputDefault: "script.py",
+    message: `Enter a unique file name to create in "${selectedFolder || "root"}":`,
+    inputDefault: suggested,
     confirmText: "Create"
   });
   if (!name) return;
@@ -443,9 +477,19 @@ btnNewFile.addEventListener("click", async () => {
   if (!name) return;
   if (!name.toLowerCase().endsWith(".py")) name += ".py";
   const fullPath = prefix + name;
-  if (!workspace.files.hasOwnProperty(fullPath)) {
-    workspace.files[fullPath] = `# ${name}\n`;
+
+  if (workspace.files.hasOwnProperty(fullPath) || getAllFolderSet().has(fullPath)) {
+    await showDialogModal({
+      title: "Can't be done",
+      message: `"${fullPath}" already exists. File names must be unique.`,
+      confirmText: "OK",
+      danger: true,
+      hideCancel: true
+    });
+    return;
   }
+
+  workspace.files[fullPath] = `# ${name}\n`;
   workspace.needsSync = Boolean(fbDb && currentUser);
   switchActiveFile(fullPath);
   refreshSaveButtonUI();
@@ -453,18 +497,29 @@ btnNewFile.addEventListener("click", async () => {
 });
 
 btnNewFolder.addEventListener("click", async () => {
+  const suggested = getUniqueFolderName("Lab1");
   let name = await showDialogModal({
     title: "Create Folder",
-    message: "Enter a name for the new folder:",
-    inputDefault: "Lab1",
+    message: "Enter a unique name for the new folder:",
+    inputDefault: suggested,
     confirmText: "Create"
   });
   if (!name) return;
   name = name.trim().replace(/[\\]+/g, "/").replace(/^\/+|\/+$/g, "");
   if (!name) return;
-  if (!workspace.folders.includes(name)) {
-    workspace.folders.push(name);
+
+  if (getAllFolderSet().has(name) || workspace.files.hasOwnProperty(name)) {
+    await showDialogModal({
+      title: "Can't be done",
+      message: `Folder "${name}" already exists. Folder names must be unique.`,
+      confirmText: "OK",
+      danger: true,
+      hideCancel: true
+    });
+    return;
   }
+
+  workspace.folders.push(name);
   selectedFolder = name;
   collapsedFolders.delete(name);
   workspace.needsSync = Boolean(fbDb && currentUser);
@@ -474,7 +529,7 @@ btnNewFolder.addEventListener("click", async () => {
   if (fbDb && currentUser) scheduleCloudSave();
 });
 
-// Strict .py-only & size-filtered folder import
+// Strict .py-only & size-filtered folder import (rejects duplicates)
 btnImportFolder.addEventListener("click", () => folderInput.click());
 folderInput.addEventListener("change", async (e) => {
   const picked = Array.from(e.target.files || []);
@@ -483,8 +538,10 @@ folderInput.addEventListener("change", async (e) => {
 
   let imported = 0;
   let skipped = 0;
+  const duplicates = [];
   let currentBytes = getWorkspaceByteSize();
   let firstImportedPath = null;
+  const existingFolders = getAllFolderSet();
 
   for (const file of picked) {
     const relPath = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
@@ -497,13 +554,21 @@ folderInput.addEventListener("change", async (e) => {
       skipped++;
       continue;
     }
-    if (file.size > MAX_FILE_BYTES) {
+    if (file.size > MAX_FILE_BYTES || currentBytes + file.size > MAX_WORKSPACE_BYTES) {
       skipped++;
       continue;
     }
-    if (currentBytes + file.size > MAX_WORKSPACE_BYTES) {
-      skipped++;
+    if (workspace.files.hasOwnProperty(relPath)) {
+      duplicates.push(relPath);
       continue;
+    }
+    const slashIdx = relPath.lastIndexOf("/");
+    if (slashIdx !== -1) {
+      const topFolder = relPath.slice(0, slashIdx);
+      if (existingFolders.has(topFolder) && imported === 0) {
+        duplicates.push(topFolder + "/");
+        continue;
+      }
     }
 
     const text = await file.text();
@@ -512,7 +577,6 @@ folderInput.addEventListener("change", async (e) => {
     imported++;
     if (!firstImportedPath) firstImportedPath = relPath;
 
-    const slashIdx = relPath.lastIndexOf("/");
     if (slashIdx !== -1) {
       const folder = relPath.slice(0, slashIdx);
       if (!workspace.folders.includes(folder)) workspace.folders.push(folder);
@@ -524,6 +588,16 @@ folderInput.addEventListener("change", async (e) => {
     switchActiveFile(firstImportedPath);
     refreshSaveButtonUI();
     if (fbDb && currentUser) scheduleCloudSave();
+  }
+
+  if (duplicates.length > 0) {
+    await showDialogModal({
+      title: "Can't be done",
+      message: `Skipped duplicate item(s) already in workspace: ${duplicates.slice(0, 3).join(", ")}${duplicates.length > 3 ? "…" : ""}`,
+      confirmText: "OK",
+      danger: true,
+      hideCancel: true
+    });
   }
 
   appendConsole(
@@ -704,7 +778,17 @@ fileInput.addEventListener("change", (e) => {
     return;
   }
   const reader = new FileReader();
-  reader.onload = (ev) => {
+  reader.onload = async (ev) => {
+    if (workspace.files.hasOwnProperty(file.name)) {
+      await showDialogModal({
+        title: "Can't be done",
+        message: `"${file.name}" already exists in the workspace.`,
+        confirmText: "OK",
+        danger: true,
+        hideCancel: true
+      });
+      return;
+    }
     workspace.files[file.name] = ev.target.result;
     workspace.needsSync = Boolean(fbDb && currentUser);
     switchActiveFile(file.name);
