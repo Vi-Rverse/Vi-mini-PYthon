@@ -94,6 +94,21 @@ html, body {
   background: var(--warning);
 }
 
+.status-loading .status-dot {
+  width: 11px;
+  height: 11px;
+  background: transparent;
+  border: 2px solid rgba(56, 189, 248, 0.25);
+  border-top-color: var(--accent);
+  animation: spin 0.75s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .status-ready .status-dot {
   background: var(--success);
 }
