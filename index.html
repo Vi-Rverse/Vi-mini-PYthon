@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=11" />
+  <link rel="stylesheet" href="styles.css?v=12" />
 </head>
 <body>
   <div class="app-shell">
@@ -195,6 +195,25 @@
     </div>
   </div>
 
+  <!-- Export / Download Modal -->
+  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="export-title" class="modal-title">Download Files</h2>
+        <button id="btn-export-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <div class="export-toolbar">
+        <span id="export-count" class="modal-subtitle" style="margin:0;">1 file selected</span>
+        <button type="button" id="btn-export-toggle-all" class="btn btn-xs btn-ghost">Select All</button>
+      </div>
+      <div id="export-list" class="export-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-export-py" class="btn btn-ghost">Download .py</button>
+        <button type="button" id="btn-export-zip" class="btn btn-primary">Download .zip</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
@@ -205,6 +224,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="app.js?v=11"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

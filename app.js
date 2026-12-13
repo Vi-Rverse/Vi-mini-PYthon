@@ -590,18 +590,103 @@ examplesSelect.addEventListener("change", (e) => {
   e.target.value = "";
 });
 
-// Download active .py file
-btnSave.addEventListener("click", () => {
-  const fileName = workspace.activePath.includes("/")
-    ? workspace.activePath.slice(workspace.activePath.lastIndexOf("/") + 1)
-    : workspace.activePath;
-  const blob = new Blob([editor.getValue()], { type: "text/x-python" });
+// Download / Export Checklist Modal
+const exportModal = document.getElementById("export-modal");
+const btnExportClose = document.getElementById("btn-export-close");
+const exportCountEl = document.getElementById("export-count");
+const btnExportToggleAll = document.getElementById("btn-export-toggle-all");
+const exportListEl = document.getElementById("export-list");
+const btnExportPy = document.getElementById("btn-export-py");
+const btnExportZip = document.getElementById("btn-export-zip");
+
+function getSelectedExportPaths() {
+  return Array.from(exportListEl.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+}
+
+function updateExportButtons() {
+  const selected = getSelectedExportPaths();
+  const count = selected.length;
+  exportCountEl.textContent = count === 1 ? "1 file selected" : `${count} files selected`;
+
+  const allCount = Object.keys(workspace.files).length;
+  btnExportToggleAll.textContent = count === allCount ? "Deselect All" : "Select All";
+
+  btnExportPy.classList.toggle("hidden", count !== 1);
+  btnExportPy.disabled = count !== 1;
+  btnExportZip.disabled = count === 0;
+}
+
+function openExportModal() {
+  exportListEl.innerHTML = "";
+  const allPaths = Object.keys(workspace.files).sort();
+
+  for (const path of allPaths) {
+    const label = document.createElement("label");
+    label.className = "export-item";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = path;
+    cb.checked = path === workspace.activePath;
+    cb.addEventListener("change", updateExportButtons);
+
+    const text = document.createElement("span");
+    text.textContent = path;
+
+    label.appendChild(cb);
+    label.appendChild(text);
+    exportListEl.appendChild(label);
+  }
+
+  updateExportButtons();
+  exportModal.classList.remove("hidden");
+}
+
+function triggerBlobDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = fileName || "main.py";
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+btnSave.addEventListener("click", openExportModal);
+btnExportClose.addEventListener("click", () => exportModal.classList.add("hidden"));
+exportModal.addEventListener("click", (e) => {
+  if (e.target === exportModal) exportModal.classList.add("hidden");
+});
+
+btnExportToggleAll.addEventListener("click", () => {
+  const boxes = Array.from(exportListEl.querySelectorAll('input[type="checkbox"]'));
+  const allChecked = boxes.every((cb) => cb.checked);
+  boxes.forEach((cb) => { cb.checked = !allChecked; });
+  updateExportButtons();
+});
+
+btnExportPy.addEventListener("click", () => {
+  const selected = getSelectedExportPaths();
+  if (selected.length !== 1) return;
+  const path = selected[0];
+  const fileName = path.includes("/") ? path.slice(path.lastIndexOf("/") + 1) : path;
+  const blob = new Blob([workspace.files[path] || ""], { type: "text/x-python" });
+  triggerBlobDownload(blob, fileName);
+  exportModal.classList.add("hidden");
+});
+
+btnExportZip.addEventListener("click", async () => {
+  const selected = getSelectedExportPaths();
+  if (selected.length === 0 || typeof JSZip === "undefined") return;
+  const zip = new JSZip();
+  for (const path of selected) {
+    zip.file(path, workspace.files[path] || "");
+  }
+  const blob = await zip.generateAsync({ type: "blob" });
+  const zipName = selected.length === 1
+    ? selected[0].replace(/\.py$/i, "").split("/").pop() + ".zip"
+    : "mini-PYthon-files.zip";
+  triggerBlobDownload(blob, zipName);
+  exportModal.classList.add("hidden");
 });
 
 // Open .py file
