@@ -636,6 +636,21 @@ html, body {
   min-width: 0;
 }
 
+.tips-list {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.tips-list li strong {
+  color: var(--accent);
+}
+
 /* Interactive Terminal Bar */
 .terminal-bar {
   display: flex;

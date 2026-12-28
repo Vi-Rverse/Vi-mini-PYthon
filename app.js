@@ -2,6 +2,7 @@ const LEGACY_STORAGE_KEY = "pypocket_saved_code";
 const WORKSPACE_KEY = "mini_python_workspace_v1";
 const ALLOWED_EXTS = [".py", ".txt", ".csv", ".json"];
 const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024; // 5 MB max local file (for CSV/TXT)
+const LARGE_WARN_BYTES = 500 * 1024; // 500 KB threshold for showing large-file tips popup
 const MAX_FILE_BYTES = 200 * 1024; // 200 KB max per file for cloud sync
 const MAX_WORKSPACE_BYTES = 800 * 1024; // 800 KB total cloud workspace limit
 const MAX_CLOUD_LARGE_TOTAL_BYTES = 10 * 1024 * 1024; // 10 MB raw per-user cloud cap for large files
@@ -655,7 +656,28 @@ async function writeLinkedPcFile(relPath, content) {
   } catch (_) {}
 }
 
-async function readLinkedDirectoryRecursive(dirHandle, prefix = "", stats = { imported: 0, skipped: 0, first: null }) {
+const largeFileModal = document.getElementById("large-file-modal");
+const largeWarnSummary = document.getElementById("large-warn-summary");
+const btnLargeWarnClose = document.getElementById("btn-large-warn-close");
+const btnLargeWarnOk = document.getElementById("btn-large-warn-ok");
+
+function maybeShowLargeFileWarning(maxBytes, fileName = null) {
+  if (maxBytes <= LARGE_WARN_BYTES || !largeFileModal) return;
+  const sizeMb = (maxBytes / (1024 * 1024)).toFixed(2);
+  const sizeLabel = maxBytes >= 1024 * 1024 ? `${sizeMb} MB` : `${Math.round(maxBytes / 1024)} KB`;
+  largeWarnSummary.textContent = fileName
+    ? `"${fileName}" (${sizeLabel}) is a large file. Keep these tips in mind:`
+    : `You loaded a large file (${sizeLabel}). Keep these tips in mind:`;
+  largeFileModal.classList.remove("hidden");
+}
+
+btnLargeWarnClose.addEventListener("click", () => largeFileModal.classList.add("hidden"));
+btnLargeWarnOk.addEventListener("click", () => largeFileModal.classList.add("hidden"));
+largeFileModal.addEventListener("click", (e) => {
+  if (e.target === largeFileModal) largeFileModal.classList.add("hidden");
+});
+
+async function readLinkedDirectoryRecursive(dirHandle, prefix = "", stats = { imported: 0, skipped: 0, first: null, maxBytes: 0, largestName: null }) {
   for await (const [name, handle] of dirHandle.entries()) {
     if (handle.kind === "directory") {
       if (IGNORED_DIRS.has(name)) {
@@ -679,6 +701,10 @@ async function readLinkedDirectoryRecursive(dirHandle, prefix = "", stats = { im
       workspace.files[relPath] = await file.text();
       stats.imported++;
       if (!stats.first) stats.first = relPath;
+      if (file.size > stats.maxBytes) {
+        stats.maxBytes = file.size;
+        stats.largestName = name;
+      }
     }
   }
   return stats;
@@ -712,6 +738,7 @@ btnLinkPc.addEventListener("click", async () => {
       (stats.skipped > 0 ? ` (skipped ${stats.skipped} unsupported or >5MB item(s)).\n` : ".\n"),
       "log-info"
     );
+    maybeShowLargeFileWarning(stats.maxBytes, stats.largestName);
   } catch (err) {
     if (err.name !== "AbortError") {
       appendConsole(`Link PC folder failed: ${err.message}\n`, "log-stderr");
@@ -730,6 +757,8 @@ folderInput.addEventListener("change", async (e) => {
   let skipped = 0;
   const duplicates = [];
   let firstImportedPath = null;
+  let maxImportedBytes = 0;
+  let largestImportedName = null;
   const existingFolders = getAllFolderSet();
 
   for (const file of picked) {
@@ -764,6 +793,10 @@ folderInput.addEventListener("change", async (e) => {
     workspace.files[relPath] = text;
     imported++;
     if (!firstImportedPath) firstImportedPath = relPath;
+    if (file.size > maxImportedBytes) {
+      maxImportedBytes = file.size;
+      largestImportedName = file.name;
+    }
 
     if (slashIdx !== -1) {
       const folder = relPath.slice(0, slashIdx);
@@ -792,6 +825,7 @@ folderInput.addEventListener("change", async (e) => {
     `Imported ${imported} file(s)` + (skipped > 0 ? ` (skipped ${skipped} unsupported or >5MB file(s)).\n` : ".\n"),
     "log-info"
   );
+  maybeShowLargeFileWarning(maxImportedBytes, largestImportedName);
 });
 
 // Quick-key bar for Android / touch devices
@@ -984,6 +1018,7 @@ fileInput.addEventListener("change", (e) => {
     switchActiveFile(file.name);
     refreshSaveButtonUI();
     if (fbDb && currentUser) scheduleCloudSave();
+    maybeShowLargeFileWarning(file.size, file.name);
   };
   reader.readAsText(file);
 });

@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=27" />
+  <link rel="stylesheet" href="styles.css?v=28" />
 </head>
 <body>
   <div class="app-shell">
@@ -270,6 +270,27 @@
     </div>
   </div>
 
+  <!-- Large File (>500 KB) Tips Modal -->
+  <div id="large-file-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="large-warn-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="large-warn-title" class="modal-title">⚠ Large File Tips (&gt; 500 KB)</h2>
+        <button id="btn-large-warn-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p id="large-warn-summary" class="modal-subtitle">Heads up before working with large datasets:</p>
+      <ul class="tips-list">
+        <li><strong>Wait for Synced ✓:</strong> Large files take a few seconds to upload. Don't close the tab while it says <em>Saving…</em></li>
+        <li><strong>10 MB cloud cap:</strong> Any extra files past 10 MB stay only on this device (clearing site data will erase them).</li>
+        <li><strong>One device at a time:</strong> Wait for <em>Synced ✓</em> on your PC before editing the same file on your phone (last save wins).</li>
+        <li><strong><code>open("out.txt", "w")</code> is temporary:</strong> Files created by Python code vanish on refresh or <em>■ Stop</em>.</li>
+        <li><strong>Keep datasets lean:</strong> Avoid re-uploading huge files unnecessarily so everyone stays within the shared free quota.</li>
+      </ul>
+      <div class="modal-actions">
+        <button type="button" id="btn-large-warn-ok" class="btn btn-primary">Got it</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
@@ -280,6 +301,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=27"></script>
+  <script src="app.js?v=28"></script>
 </body>
 </html>
