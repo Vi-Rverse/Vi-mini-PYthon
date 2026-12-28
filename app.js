@@ -4,6 +4,8 @@ const ALLOWED_EXTS = [".py", ".txt", ".csv", ".json"];
 const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024; // 5 MB max local file (for CSV/TXT)
 const MAX_FILE_BYTES = 200 * 1024; // 200 KB max per file for cloud sync
 const MAX_WORKSPACE_BYTES = 800 * 1024; // 800 KB total cloud workspace limit
+const MAX_CLOUD_LARGE_TOTAL_BYTES = 10 * 1024 * 1024; // 10 MB raw per-user cloud cap for large files
+const CHUNK_CHAR_SIZE = 500000; // ~500 KB per Firestore chunk doc (safely under 1 MB limit)
 const IGNORED_DIRS = new Set(["node_modules", ".git", "__pycache__", ".venv", "venv", ".idea", ".vscode"]);
 
 function isAllowedFileName(name) {
@@ -232,30 +234,39 @@ async function saveLargeFilesToIDB(largeFilesMap) {
   } catch (_) {}
 }
 
-async function hydrateLargeFilesFromIDB() {
-  try {
-    const db = await openLargeFilesDB();
-    const tx = db.transaction("files", "readonly");
-    const store = tx.objectStore("files");
-    const req = store.openCursor();
-    let added = false;
-    req.onsuccess = (e) => {
-      const cursor = e.target.result;
-      if (cursor) {
-        if (!workspace.files.hasOwnProperty(cursor.key)) {
-          workspace.files[cursor.key] = cursor.value;
-          added = true;
-        }
-        cursor.continue();
-      } else if (added) {
-        renderFileTree();
-        if (workspace.files[workspace.activePath]) {
-          activeFilePathEl.textContent = workspace.activePath;
-          setEditorValueSilently(workspace.files[workspace.activePath]);
-        }
+function hydrateLargeFilesFromIDB() {
+  return new Promise((resolve) => {
+    openLargeFilesDB().then((db) => {
+      try {
+        const tx = db.transaction("files", "readonly");
+        const store = tx.objectStore("files");
+        const req = store.openCursor();
+        let added = false;
+        req.onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (cursor) {
+            if (!workspace.files.hasOwnProperty(cursor.key)) {
+              workspace.files[cursor.key] = cursor.value;
+              added = true;
+            }
+            cursor.continue();
+          } else {
+            if (added) {
+              renderFileTree();
+              if (workspace.files[workspace.activePath]) {
+                activeFilePathEl.textContent = workspace.activePath;
+                setEditorValueSilently(workspace.files[workspace.activePath]);
+              }
+            }
+            resolve();
+          }
+        };
+        req.onerror = () => resolve();
+      } catch (_) {
+        resolve();
       }
-    };
-  } catch (_) {}
+    }).catch(() => resolve());
+  });
 }
 
 function persistWorkspaceLocally() {
@@ -289,7 +300,7 @@ function persistWorkspaceLocally() {
   saveLargeFilesToIDB(largeFiles);
 }
 
-hydrateLargeFilesFromIDB();
+const idbHydrationPromise = hydrateLargeFilesFromIDB();
 
 function getWorkspaceByteSize(filesObj = workspace.files) {
   let total = 0;
@@ -1666,21 +1677,56 @@ if (isFirebaseConfigured) {
       authModal.classList.add("hidden");
 
       const docRef = fbDb.collection("scripts").doc(user.uid);
-      unsubscribeDoc = docRef.onSnapshot((snap) => {
+      unsubscribeDoc = docRef.onSnapshot(async (snap) => {
+        await idbHydrationPromise;
         if (workspace.needsSync) {
           saveToCloudNow();
           return;
         }
         if (snap.exists) {
           const data = snap.data();
+          const remoteLargeMeta = (data.largeFileMeta && typeof data.largeFileMeta === "object")
+            ? data.largeFileMeta
+            : {};
           if (data.files && typeof data.files === "object" && Object.keys(data.files).length > 0) {
-            // Preserve any local-only (>200KB) files that aren't stored in Firestore
             const mergedFiles = { ...data.files };
+            // Preserve local large files still in remoteLargeMeta (matching hash) or never synced yet
             for (const [lPath, lContent] of Object.entries(workspace.files)) {
               if (new Blob([lContent]).size > MAX_FILE_BYTES && !mergedFiles.hasOwnProperty(lPath)) {
-                mergedFiles[lPath] = lContent;
+                const isInRemote = Object.prototype.hasOwnProperty.call(remoteLargeMeta, lPath);
+                const wasSyncedBefore = Object.prototype.hasOwnProperty.call(lastRemoteLargeMeta, lPath);
+                const localHash = syncedLargeHashes.get(lPath);
+                if (!wasSyncedBefore || (isInRemote && (!localHash || localHash === remoteLargeMeta[lPath].hash))) {
+                  mergedFiles[lPath] = lContent;
+                }
               }
             }
+
+            // Download any large files missing locally or with a newer hash
+            const hasMissingOrUpdated = Object.entries(remoteLargeMeta).some(([path, meta]) => {
+              return !mergedFiles.hasOwnProperty(path) || syncedLargeHashes.get(path) !== meta.hash;
+            });
+            if (hasMissingOrUpdated) {
+              btnAuth.textContent = "Syncing data…";
+              try {
+                const downloaded = await downloadMissingLargeFiles(user.uid, remoteLargeMeta);
+                Object.assign(mergedFiles, downloaded);
+              } catch (err) {
+                if (err && err.code === "permission-denied") {
+                  if (!largeSyncRuleWarned) {
+                    largeSyncRuleWarned = true;
+                    appendConsole(
+                      "Large file cloud sync blocked by Firestore rules. Publish the updated 'largeFiles' rule in Firebase Console to sync >200 KB files.\n",
+                      "log-info"
+                    );
+                  }
+                } else {
+                  appendConsole(`Failed to download large file(s): ${err.message}\n`, "log-stderr");
+                }
+              }
+            }
+
+            lastRemoteLargeMeta = remoteLargeMeta;
             const remoteStr = JSON.stringify({ files: mergedFiles, folders: data.folders || [] });
             const localStr = JSON.stringify({ files: workspace.files, folders: workspace.folders });
             if (remoteStr !== localStr) {
@@ -1698,6 +1744,7 @@ if (isFirebaseConfigured) {
               renderFileTree();
               refreshSaveButtonUI();
             }
+            btnAuth.textContent = "Synced ✓";
           } else if (typeof data.code === "string") {
             // Backward compatibility with single-file cloud docs
             if (data.code !== workspace.files["main.py"]) {
@@ -1721,9 +1768,166 @@ if (isFirebaseConfigured) {
       btnAuthLogout.classList.add("hidden");
       oauthSection.classList.remove("hidden");
       authUserInfo.classList.add("hidden");
+      syncedLargeHashes.clear();
+      lastRemoteLargeMeta = {};
       refreshSaveButtonUI();
     }
   });
+}
+
+// ==========================================
+// Large File Cloud Sync (Gzip + Chunked Firestore)
+// ==========================================
+const syncedLargeHashes = new Map();
+let lastRemoteLargeMeta = {};
+let largeSyncRuleWarned = false;
+let largeCapWarned = false;
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  if (typeof crypto !== "undefined" && crypto.subtle && typeof crypto.subtle.digest === "function") {
+    const hashBuf = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  // Deterministic fallback hash when crypto.subtle is unavailable
+  let h1 = 0xdeadbeef ^ bytes.length;
+  let h2 = 0x41c6ce57 ^ bytes.length;
+  for (let i = 0; i < bytes.length; i++) {
+    const ch = bytes[i];
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0") + bytes.length.toString(16);
+}
+
+function uint8ToBase64(bytes) {
+  const sliceSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const sub = bytes.subarray(i, i + sliceSize);
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(b64) {
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  const sliceSize = 0x8000;
+  for (let i = 0; i < len; i += sliceSize) {
+    const end = Math.min(i + sliceSize, len);
+    for (let j = i; j < end; j++) {
+      bytes[j] = binary.charCodeAt(j);
+    }
+  }
+  return bytes;
+}
+
+async function compressTextForCloud(text) {
+  if (typeof CompressionStream !== "undefined") {
+    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+    const buf = await new Response(stream).arrayBuffer();
+    return { payload: uint8ToBase64(new Uint8Array(buf)), compressed: true };
+  }
+  return { payload: text, compressed: false };
+}
+
+async function decompressTextFromCloud(payload, compressed) {
+  if (compressed && typeof DecompressionStream !== "undefined") {
+    const bytes = base64ToUint8(payload);
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).text();
+  }
+  return payload;
+}
+
+async function syncLargeFilesUp(uid, largeEntries) {
+  const colRef = fbDb.collection("scripts").doc(uid).collection("largeFiles");
+  const nextMeta = {};
+  const referencedIds = new Set();
+
+  for (const [path, content, byteSize] of largeEntries) {
+    const hash = await sha256Hex(content);
+    const prev = lastRemoteLargeMeta[path];
+    if (prev && prev.hash === hash && prev.id && typeof prev.chunks === "number") {
+      nextMeta[path] = prev;
+      referencedIds.add(prev.id);
+      syncedLargeHashes.set(path, hash);
+      continue;
+    }
+
+    const { payload, compressed } = await compressTextForCloud(content);
+    const chunks = [];
+    for (let i = 0; i < payload.length; i += CHUNK_CHAR_SIZE) {
+      chunks.push(payload.slice(i, i + CHUNK_CHAR_SIZE));
+    }
+    const fileId = hash.slice(0, 20);
+    await Promise.all(
+      chunks.map((chunk, i) =>
+        colRef.doc(`${fileId}_${i}`).set({ data: chunk, index: i, path })
+      )
+    );
+
+    nextMeta[path] = {
+      id: fileId,
+      hash,
+      chunks: chunks.length,
+      compressed,
+      size: byteSize
+    };
+    referencedIds.add(fileId);
+    syncedLargeHashes.set(path, hash);
+  }
+
+  // Best-effort cleanup of orphaned chunks from removed/replaced large files
+  for (const oldMeta of Object.values(lastRemoteLargeMeta)) {
+    if (oldMeta && oldMeta.id && !referencedIds.has(oldMeta.id)) {
+      const count = typeof oldMeta.chunks === "number" ? oldMeta.chunks : 0;
+      for (let i = 0; i < count; i++) {
+        colRef.doc(`${oldMeta.id}_${i}`).delete().catch(() => {});
+      }
+    }
+  }
+
+  return nextMeta;
+}
+
+async function downloadMissingLargeFiles(uid, remoteMeta) {
+  const colRef = fbDb.collection("scripts").doc(uid).collection("largeFiles");
+  const downloaded = {};
+
+  for (const [path, meta] of Object.entries(remoteMeta)) {
+    if (!meta || !meta.id || typeof meta.chunks !== "number") continue;
+    const needsDownload = !workspace.files.hasOwnProperty(path) || syncedLargeHashes.get(path) !== meta.hash;
+    if (!needsDownload) continue;
+
+    const chunkPromises = [];
+    for (let i = 0; i < meta.chunks; i++) {
+      chunkPromises.push(colRef.doc(`${meta.id}_${i}`).get());
+    }
+    const snaps = await Promise.all(chunkPromises);
+    let joined = "";
+    let missingChunk = false;
+    for (const s of snaps) {
+      if (!s.exists || typeof s.data().data !== "string") {
+        missingChunk = true;
+        break;
+      }
+      joined += s.data().data;
+    }
+    if (missingChunk) continue;
+
+    const text = await decompressTextFromCloud(joined, Boolean(meta.compressed));
+    downloaded[path] = text;
+    syncedLargeHashes.set(path, meta.hash);
+  }
+
+  return downloaded;
 }
 
 function getCloudSyncableFiles() {
@@ -1739,7 +1943,26 @@ function getCloudSyncableFiles() {
   return out;
 }
 
+function getLargeCloudEntries() {
+  const entries = [];
+  let totalRaw = 0;
+  let skippedAny = false;
+  for (const [path, content] of Object.entries(workspace.files)) {
+    const size = new Blob([content]).size;
+    if (size > MAX_FILE_BYTES && size <= MAX_LOCAL_FILE_BYTES) {
+      if (totalRaw + size <= MAX_CLOUD_LARGE_TOTAL_BYTES) {
+        entries.push([path, content, size]);
+        totalRaw += size;
+      } else {
+        skippedAny = true;
+      }
+    }
+  }
+  return { entries, skippedAny };
+}
+
 async function saveToCloudNow() {
+  await idbHydrationPromise;
   persistWorkspaceLocally();
   if (!fbDb || !currentUser) {
     workspace.needsSync = false;
@@ -1756,14 +1979,39 @@ async function saveToCloudNow() {
   }
 
   const syncFiles = getCloudSyncableFiles();
+  const { entries: largeEntries, skippedAny } = getLargeCloudEntries();
+  if (skippedAny && !largeCapWarned) {
+    largeCapWarned = true;
+    appendConsole("Some large files were kept local-only (10 MB cloud cap reached).\n", "log-info");
+  }
+
   btnAuth.textContent = "Saving…";
+  let largeFileMeta = lastRemoteLargeMeta;
+  try {
+    largeFileMeta = await syncLargeFilesUp(currentUser.uid, largeEntries);
+  } catch (err) {
+    if (err && err.code === "permission-denied") {
+      if (!largeSyncRuleWarned) {
+        largeSyncRuleWarned = true;
+        appendConsole(
+          "Large file cloud sync blocked by Firestore rules. Publish the updated 'largeFiles' rule in Firebase Console to sync >200 KB files.\n",
+          "log-info"
+        );
+      }
+    } else {
+      appendConsole(`Large file sync failed (small .py files still saved): ${err.message}\n`, "log-stderr");
+    }
+  }
+
   try {
     await fbDb.collection("scripts").doc(currentUser.uid).set({
       activePath: syncFiles[workspace.activePath] ? workspace.activePath : Object.keys(syncFiles)[0] || "main.py",
       folders: workspace.folders,
       files: syncFiles,
+      largeFileMeta,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
+    lastRemoteLargeMeta = largeFileMeta;
     workspace.needsSync = false;
     persistWorkspaceLocally();
     btnAuth.textContent = "Synced ✓";
