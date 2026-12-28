@@ -150,8 +150,8 @@ async function loadAllWorkspaceImports(primaryCode, files) {
   await pyodide.loadPackagesFromImports(combined, {
     messageCallback: (text) => self.postMessage({ type: "pkg-status", text })
   });
-  // Patch matplotlib.pyplot.show() if matplotlib was loaded so charts render inline
-  const hasMpl = pyodide.runPython("'matplotlib.pyplot' in sys.modules or 'matplotlib' in sys.modules");
+  // Patch matplotlib.pyplot.show() if matplotlib is loaded/imported so charts render inline on first run
+  const hasMpl = Boolean(pyodide.loadedPackages && pyodide.loadedPackages.matplotlib) || /\bmatplotlib\b/.test(combined);
   if (hasMpl) {
     pyodide.globals.set("_emit_plot_png", (b64) => {
       self.postMessage({ type: "image", dataUrl: "data:image/png;base64," + b64 });

@@ -1411,7 +1411,7 @@ function startPythonWorker() {
   statusPill.classList.add("status-loading");
   statusText.textContent = "wait a sec...";
 
-  pyWorker = new Worker("py-worker.js?v=19");
+  pyWorker = new Worker("py-worker.js?v=34");
   pyWorker.onmessage = (e) => {
     const msg = e.data;
     if (msg.type === "ready") {
