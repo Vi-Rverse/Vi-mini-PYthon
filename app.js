@@ -1378,9 +1378,298 @@ function setRunningUI(running) {
   isRunning = running;
   btnRun.classList.toggle("hidden", running);
   btnStop.classList.toggle("hidden", !running);
-  btnRun.disabled = running || !pyReady;
-  btnTerminalRun.disabled = !pyReady;
+  btnRun.disabled = running || (!pyReady && !isCloudRunnerActive());
+  btnTerminalRun.disabled = !pyReady && !isCloudRunnerActive();
 }
+
+function appendPlotImage(dataUrl) {
+  plotCounter++;
+  const plotIndex = plotCounter;
+  const wrap = document.createElement("div");
+  wrap.className = "console-plot-wrap";
+
+  const img = document.createElement("img");
+  img.src = dataUrl;
+  img.alt = `Matplotlib plot ${plotIndex}`;
+  img.className = "console-image";
+
+  const dlBtn = document.createElement("button");
+  dlBtn.type = "button";
+  dlBtn.className = "btn btn-xs btn-ghost console-plot-dl";
+  dlBtn.textContent = "⬇ Download PNG";
+  dlBtn.addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `graph-${plotIndex}.png`;
+    a.click();
+  });
+
+  wrap.appendChild(img);
+  wrap.appendChild(dlBtn);
+  consoleOutput.appendChild(wrap);
+  consoleOutput.scrollTop = consoleOutput.scrollHeight;
+  if (!paneOutput.classList.contains("active")) {
+    outputBadge.classList.remove("hidden");
+  }
+}
+
+// ==========================================
+// Hugging Face Cloud Python Runner Config
+// ==========================================
+const HF_CONFIG_STORAGE = "mini_python_hf_config";
+const btnRunnerMode = document.getElementById("btn-runner-mode");
+const hfModal = document.getElementById("hf-modal");
+const btnHfClose = document.getElementById("btn-hf-close");
+const hfForm = document.getElementById("hf-form");
+const hfModeSelect = document.getElementById("hf-mode-select");
+const hfUrlInput = document.getElementById("hf-url-input");
+const hfTokenInput = document.getElementById("hf-token-input");
+const hfTestStatus = document.getElementById("hf-test-status");
+const btnHfTest = document.getElementById("btn-hf-test");
+
+let cloudAbortController = null;
+let cloudLargeWarned = false;
+
+function loadHfConfig() {
+  try {
+    const raw = localStorage.getItem(HF_CONFIG_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        mode: parsed.mode === "cloud" ? "cloud" : "local",
+        url: typeof parsed.url === "string" ? parsed.url : "",
+        token: typeof parsed.token === "string" ? parsed.token : ""
+      };
+    }
+  } catch (_) {}
+  return { mode: "local", url: "", token: "" };
+}
+
+let hfConfig = loadHfConfig();
+
+function normalizeHfSpaceUrl(raw) {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  const match = trimmed.match(/^https?:\/\/huggingface\.co\/spaces\/([^\/]+)\/([^\/?#]+)/i);
+  if (match) {
+    const owner = match[1].toLowerCase().replace(/[^a-z0-9-]/g, "-");
+    const space = match[2].toLowerCase().replace(/[^a-z0-9-]/g, "-");
+    return `https://${owner}-${space}.hf.space`;
+  }
+  return trimmed;
+}
+
+function isCloudRunnerActive() {
+  return Boolean(hfConfig.mode === "cloud" && hfConfig.url);
+}
+
+function updateRunnerModeUI() {
+  if (!btnRunnerMode) return;
+  if (isCloudRunnerActive()) {
+    btnRunnerMode.textContent = "☁ Cloud";
+    btnRunnerMode.classList.add("is-cloud");
+    btnRunnerMode.title = `Running on Hugging Face Cloud: ${hfConfig.url} (click to configure)`;
+  } else {
+    btnRunnerMode.textContent = "⚡ Local";
+    btnRunnerMode.classList.remove("is-cloud");
+    btnRunnerMode.title = "Running in Browser (Pyodide) — click to switch to Hugging Face Cloud";
+  }
+  setRunningUI(isRunning);
+}
+
+function saveHfConfig() {
+  try {
+    localStorage.setItem(HF_CONFIG_STORAGE, JSON.stringify(hfConfig));
+  } catch (_) {}
+  updateRunnerModeUI();
+}
+
+function getHfHeaders(includeJson = true) {
+  const headers = {};
+  if (includeJson) headers["Content-Type"] = "application/json";
+  if (hfConfig.token) headers["X-Runner-Token"] = hfConfig.token;
+  return headers;
+}
+
+if (btnRunnerMode) {
+  btnRunnerMode.addEventListener("click", () => {
+    hfModeSelect.value = hfConfig.mode;
+    hfUrlInput.value = hfConfig.url;
+    hfTokenInput.value = hfConfig.token;
+    hfTestStatus.classList.add("hidden");
+    hfModal.classList.remove("hidden");
+  });
+}
+
+btnHfClose.addEventListener("click", () => hfModal.classList.add("hidden"));
+hfModal.addEventListener("click", (e) => {
+  if (e.target === hfModal) hfModal.classList.add("hidden");
+});
+
+btnHfTest.addEventListener("click", async () => {
+  const normalized = normalizeHfSpaceUrl(hfUrlInput.value);
+  hfUrlInput.value = normalized;
+  hfTestStatus.classList.remove("hidden");
+  if (!normalized) {
+    hfTestStatus.style.color = "var(--error)";
+    hfTestStatus.textContent = "Please enter your Hugging Face Space URL first.";
+    return;
+  }
+  hfTestStatus.style.color = "var(--text-muted)";
+  hfTestStatus.textContent = "Testing connection (Space may take a few seconds to wake up)…";
+  btnHfTest.disabled = true;
+  try {
+    const resp = await fetch(`${normalized}/health`, { method: "GET" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    hfTestStatus.style.color = "var(--success)";
+    const authNote = data.authRequired ? " • Token required" : " • Public";
+    hfTestStatus.textContent = `Connected! Python ${data.python || "3"} ready${authNote}`;
+  } catch (err) {
+    hfTestStatus.style.color = "var(--error)";
+    hfTestStatus.textContent = `Connection failed: ${err.message}. Check URL & ensure Space is Running and Public.`;
+  } finally {
+    btnHfTest.disabled = false;
+  }
+});
+
+hfForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const mode = hfModeSelect.value === "cloud" ? "cloud" : "local";
+  const url = normalizeHfSpaceUrl(hfUrlInput.value);
+  const token = hfTokenInput.value.trim();
+  if (mode === "cloud" && !url) {
+    hfTestStatus.classList.remove("hidden");
+    hfTestStatus.style.color = "var(--error)";
+    hfTestStatus.textContent = "Enter your Hugging Face Space URL to enable Cloud mode.";
+    return;
+  }
+  hfConfig = { mode, url, token };
+  cloudLargeWarned = false;
+  saveHfConfig();
+  hfModal.classList.add("hidden");
+  appendConsole(
+    isCloudRunnerActive()
+      ? `Switched runner to ☁ Hugging Face Cloud (${hfConfig.url}).\n`
+      : "Switched runner to ⚡ Local Browser (Pyodide).\n",
+    "log-info"
+  );
+});
+
+async function executeOnCloud(code, dirPath, mode = "run") {
+  let stdinText = "";
+  if (/\binput\s*\(/.test(code)) {
+    const userStdin = await showDialogModal({
+      title: "Cloud Program Input (stdin)",
+      message: "Your code uses input(). Enter input value(s) below (use \\n between multiple lines):",
+      inputDefault: "",
+      confirmText: "Run"
+    });
+    if (userStdin === null) {
+      return { type: "cancelled" };
+    }
+    stdinText = userStdin.replace(/\\n/g, "\n");
+    if (stdinText && !stdinText.endsWith("\n")) stdinText += "\n";
+  }
+
+  if (deviceLargeFiles.size > 0 && !cloudLargeWarned) {
+    cloudLargeWarned = true;
+    appendConsole(
+      "Note: >5 MB local-only files are not uploaded to Cloud Runner. Switch to ⚡ Local for 100 MB local CSV analysis.\n",
+      "log-info"
+    );
+  }
+
+  cloudAbortController = new AbortController();
+  try {
+    const resp = await fetch(`${hfConfig.url}/run`, {
+      method: "POST",
+      headers: getHfHeaders(true),
+      body: JSON.stringify({
+        code,
+        dirPath: dirPath || "",
+        files: workspace.files,
+        stdin: stdinText,
+        mode
+      }),
+      signal: cloudAbortController.signal
+    });
+
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+
+    if (!resp.ok) {
+      throw new Error(data.detail || `Cloud runner HTTP ${resp.status}`);
+    }
+
+    if (data.stdout) {
+      appendConsole(data.stdout + (data.stdout.endsWith("\n") ? "" : "\n"), "log-stdout");
+    }
+    if (Array.isArray(data.images)) {
+      for (const dataUrl of data.images) {
+        appendPlotImage(dataUrl);
+      }
+    }
+    if (data.outputs && Object.keys(data.outputs).length > 0) {
+      await ingestWorkerOutputs(data.outputs, {});
+    }
+    if (data.stderr) {
+      appendConsole(data.stderr + (data.stderr.endsWith("\n") ? "" : "\n"), "log-stderr");
+    }
+
+    if (data.exitCode !== 0 && data.stderr) {
+      lastPythonError = { code, error: data.stderr };
+      btnExplainError.classList.remove("hidden");
+      return { type: "error", message: data.stderr, alreadyPrinted: true };
+    }
+    lastPythonError = null;
+    btnExplainError.classList.add("hidden");
+    return { type: "run-done", elapsed: data.elapsed || "0.00" };
+  } catch (err) {
+    if (err.name === "AbortError") {
+      return { type: "aborted" };
+    }
+    return { type: "error", message: `Cloud runner error: ${err.message}` };
+  } finally {
+    cloudAbortController = null;
+  }
+}
+
+async function installPipOnCloud(pkgs) {
+  cloudAbortController = new AbortController();
+  try {
+    const resp = await fetch(`${hfConfig.url}/pip`, {
+      method: "POST",
+      headers: getHfHeaders(true),
+      body: JSON.stringify({ pkgs }),
+      signal: cloudAbortController.signal
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    if (!resp.ok) {
+      throw new Error(data.detail || `HTTP ${resp.status}`);
+    }
+    if (data.ok) {
+      appendConsole(`Successfully installed ${pkgs.join(", ")} on Cloud Runner.\n`, "log-info");
+    } else {
+      appendConsole(`pip install failed: ${data.stderr || data.stdout || "Unknown error"}\n`, "log-stderr");
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      appendConsole("pip install cancelled.\n", "log-stderr");
+    } else {
+      appendConsole(`Cloud pip install error: ${err.message}\n`, "log-stderr");
+    }
+  } finally {
+    cloudAbortController = null;
+  }
+}
+
+updateRunnerModeUI();
 
 function clearStdinMode() {
   pendingStdin = null;
@@ -1445,34 +1734,7 @@ function startPythonWorker() {
       return;
     }
     if (msg.type === "image") {
-      plotCounter++;
-      const plotIndex = plotCounter;
-      const wrap = document.createElement("div");
-      wrap.className = "console-plot-wrap";
-
-      const img = document.createElement("img");
-      img.src = msg.dataUrl;
-      img.alt = `Matplotlib plot ${plotIndex}`;
-      img.className = "console-image";
-
-      const dlBtn = document.createElement("button");
-      dlBtn.type = "button";
-      dlBtn.className = "btn btn-xs btn-ghost console-plot-dl";
-      dlBtn.textContent = "⬇ Download PNG";
-      dlBtn.addEventListener("click", () => {
-        const a = document.createElement("a");
-        a.href = msg.dataUrl;
-        a.download = `graph-${plotIndex}.png`;
-        a.click();
-      });
-
-      wrap.appendChild(img);
-      wrap.appendChild(dlBtn);
-      consoleOutput.appendChild(wrap);
-      consoleOutput.scrollTop = consoleOutput.scrollHeight;
-      if (!paneOutput.classList.contains("active")) {
-        outputBadge.classList.remove("hidden");
-      }
+      appendPlotImage(msg.dataUrl);
       return;
     }
     if (msg.id && workerCallbacks.has(msg.id)) {
@@ -1493,6 +1755,14 @@ function sendToWorker(payload) {
 
 function stopPythonExecution() {
   if (!isRunning) return;
+  if (cloudAbortController) {
+    cloudAbortController.abort();
+    cloudAbortController = null;
+    clearStdinMode();
+    setRunningUI(false);
+    appendConsole("\nKeyboardInterrupt: Cloud execution stopped by user\n", "log-stderr");
+    return;
+  }
   if (pendingStdin && navigator.serviceWorker.controller) {
     navigator.serviceWorker.controller.postMessage({
       type: "stdin-response",
@@ -1522,7 +1792,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 async function runPythonCode() {
-  if (!pyReady || isRunning) return;
+  if (isRunning) return;
+  const useCloud = isCloudRunnerActive();
+  if (!useCloud && !pyReady) return;
 
   setRunningUI(true);
   clearConsole();
@@ -1534,6 +1806,22 @@ async function runPythonCode() {
   const activeDir = workspace.activePath.includes("/")
     ? workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
     : "";
+
+  if (useCloud) {
+    appendConsole("Running on ☁ Hugging Face Cloud…\n", "log-info");
+    const res = await executeOnCloud(code, activeDir, "run");
+    if (res.type === "run-done") {
+      appendConsole(`\n--- Finished on Cloud in ${res.elapsed}s ---\n`, "log-info");
+    } else if (res.type === "error" && !res.alreadyPrinted) {
+      lastPythonError = { code, error: res.message };
+      btnExplainError.classList.remove("hidden");
+      appendConsole(`\n${res.message}\n`, "log-stderr");
+    }
+    clearStdinMode();
+    setRunningUI(false);
+    return;
+  }
+
   const binaryFiles = await getDeviceBinaryFilesMap();
 
   const res = await sendToWorker({
@@ -1961,7 +2249,8 @@ async function runTerminalCommand(rawCmd) {
     return;
   }
 
-  if (!pyReady) {
+  const useCloud = isCloudRunnerActive();
+  if (!useCloud && !pyReady) {
     appendConsole("Python is still loading, please wait a sec...\n", "log-info");
     return;
   }
@@ -1974,6 +2263,15 @@ async function runTerminalCommand(rawCmd) {
     }
     setRunningUI(true);
     const targetDir = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    if (useCloud) {
+      const res = await executeOnCloud(workspace.files[target], targetDir, "run");
+      if (res.type === "error" && !res.alreadyPrinted) {
+        appendConsole(`${res.message}\n`, "log-stderr");
+      }
+      clearStdinMode();
+      setRunningUI(false);
+      return;
+    }
     const binaryFiles = await getDeviceBinaryFilesMap();
     const res = await sendToWorker({
       type: "run",
@@ -2000,6 +2298,11 @@ async function runTerminalCommand(rawCmd) {
     }
     setRunningUI(true);
     appendConsole(`Installing ${pkgs.join(", ")}…\n`, "log-info");
+    if (useCloud) {
+      await installPipOnCloud(pkgs);
+      setRunningUI(false);
+      return;
+    }
     const res = await sendToWorker({ type: "pip", pkgs });
     if (res.type === "pip-done") {
       appendConsole(`Successfully installed ${pkgs.join(", ")}.\n`, "log-info");
@@ -2012,6 +2315,17 @@ async function runTerminalCommand(rawCmd) {
 
   // Otherwise execute as interactive Python REPL expression/statement
   setRunningUI(true);
+  if (useCloud) {
+    const res = await executeOnCloud(cmd, terminalCwd, "repl");
+    if (res.type === "error" && !res.alreadyPrinted) {
+      lastPythonError = { code: cmd, error: res.message };
+      btnExplainError.classList.remove("hidden");
+      appendConsole(`${res.message}\n`, "log-stderr");
+    }
+    clearStdinMode();
+    setRunningUI(false);
+    return;
+  }
   const binaryFiles = await getDeviceBinaryFilesMap();
   const res = await sendToWorker({ type: "repl", code: cmd, files: workspace.files, binaryFiles });
   if (res.type === "repl-done") {

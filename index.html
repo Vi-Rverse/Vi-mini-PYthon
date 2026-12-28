@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=35" />
+  <link rel="stylesheet" href="styles.css?v=37" />
 </head>
 <body>
   <div class="app-shell">
@@ -31,6 +31,7 @@
           <span class="status-dot"></span>
           <span class="status-text">wait a sec...</span>
         </span>
+        <button id="btn-runner-mode" class="btn-runner-pill" type="button" title="Switch between Browser Python (Local) and Hugging Face Cloud">⚡ Local</button>
       </div>
 
       <div class="toolbar-actions">
@@ -322,6 +323,41 @@
     </div>
   </div>
 
+  <!-- Cloud Python Runner (Render / Docker) Modal -->
+  <div id="hf-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hf-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="hf-title" class="modal-title">☁ Cloud Python Runner</h2>
+        <button id="btn-hf-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-subtitle">
+        <strong>Local</strong> runs free in your browser (Pyodide, 0 server load). <strong>Cloud</strong> runs Python 3.11 on your Render/Docker server (supports <code>requests</code>, <code>beautifulsoup4</code>, <code>scikit-learn</code>, <code>sqlite3</code>).
+      </p>
+      <form id="hf-form" class="modal-form">
+        <label class="field-label">
+          Runner Mode
+          <select id="hf-mode-select" class="field-input">
+            <option value="local">⚡ Browser (Local — Default, 0 server load)</option>
+            <option value="cloud">☁ Cloud Runner (Render / Docker)</option>
+          </select>
+        </label>
+        <label class="field-label">
+          Cloud Runner URL
+          <input id="hf-url-input" type="url" class="field-input" placeholder="https://your-app.onrender.com" autocomplete="off" />
+        </label>
+        <label class="field-label">
+          Runner Token (optional)
+          <input id="hf-token-input" type="password" class="field-input" placeholder="Optional (if MINI_PYTHON_TOKEN secret is set)" autocomplete="off" />
+        </label>
+        <p id="hf-test-status" class="modal-subtitle hidden" style="margin:0;"></p>
+        <div class="modal-actions">
+          <button type="button" id="btn-hf-test" class="btn btn-ghost">Test Connection</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
@@ -332,6 +368,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=35"></script>
+  <script src="app.js?v=37"></script>
 </body>
 </html>
