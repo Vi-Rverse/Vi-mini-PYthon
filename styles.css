@@ -811,6 +811,11 @@ html, body {
   z-index: 100;
 }
 
+#gemini-modal,
+#dialog-modal {
+  z-index: 120;
+}
+
 .modal-card {
   width: 100%;
   max-width: 380px;
