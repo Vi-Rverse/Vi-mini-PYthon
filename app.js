@@ -1849,7 +1849,7 @@ btnGithubLogin.addEventListener("click", () => {
 });
 
 // ==========================================
-// Gemini AI "Explain Error" Integration
+// Gemini AI Tutor (Line-Numbered + Multi-Turn)
 // ==========================================
 const GEMINI_KEY_STORAGE = "mini_python_gemini_key";
 const geminiModal = document.getElementById("gemini-modal");
@@ -1858,7 +1858,34 @@ const geminiForm = document.getElementById("gemini-form");
 const geminiKeyInput = document.getElementById("gemini-key-input");
 const btnGeminiClear = document.getElementById("btn-gemini-clear");
 
+const aiChatModal = document.getElementById("ai-chat-modal");
+const btnAiChatClose = document.getElementById("btn-ai-chat-close");
+const btnAiClearChat = document.getElementById("btn-ai-clear-chat");
+const btnAiOpenKey = document.getElementById("btn-ai-open-key");
+const aiChatMessages = document.getElementById("ai-chat-messages");
+const aiChatForm = document.getElementById("ai-chat-form");
+const aiChatInput = document.getElementById("ai-chat-input");
+const btnAiChatSend = document.getElementById("btn-ai-chat-send");
+
 let lastPythonError = null;
+let geminiChatHistory = [];
+
+function formatCodeWithLineNumbers(code) {
+  return (code || "")
+    .split("\n")
+    .map((line, i) => `${i + 1}: ${line}`)
+    .join("\n")
+    .slice(0, 3500);
+}
+
+function appendAiChatBubble(role, text) {
+  const div = document.createElement("div");
+  div.className = "ai-msg " + (role === "user" ? "ai-msg-user" : "ai-msg-model");
+  div.textContent = text;
+  aiChatMessages.appendChild(div);
+  aiChatMessages.scrollTop = aiChatMessages.scrollHeight;
+  return div;
+}
 
 function openGeminiModal() {
   geminiKeyInput.value = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
@@ -1866,10 +1893,33 @@ function openGeminiModal() {
   setTimeout(() => geminiKeyInput.focus(), 20);
 }
 
-btnAiKey.addEventListener("click", openGeminiModal);
+function openAiChatModal() {
+  if (!localStorage.getItem(GEMINI_KEY_STORAGE)) {
+    openGeminiModal();
+    return;
+  }
+  if (geminiChatHistory.length === 0 && aiChatMessages.children.length === 0) {
+    appendAiChatBubble("model", "Hi! Ask me anything about your Python code, or click ✨ Explain Error after an error.");
+  }
+  aiChatModal.classList.remove("hidden");
+  setTimeout(() => aiChatInput.focus(), 20);
+}
+
+btnAiKey.addEventListener("click", openAiChatModal);
+btnAiOpenKey.addEventListener("click", openGeminiModal);
 btnGeminiClose.addEventListener("click", () => geminiModal.classList.add("hidden"));
+btnAiChatClose.addEventListener("click", () => aiChatModal.classList.add("hidden"));
 geminiModal.addEventListener("click", (e) => {
   if (e.target === geminiModal) geminiModal.classList.add("hidden");
+});
+aiChatModal.addEventListener("click", (e) => {
+  if (e.target === aiChatModal) aiChatModal.classList.add("hidden");
+});
+
+btnAiClearChat.addEventListener("click", () => {
+  geminiChatHistory = [];
+  aiChatMessages.innerHTML = "";
+  appendAiChatBubble("model", "Chat cleared! Ask a new question about your code.");
 });
 
 geminiForm.addEventListener("submit", (e) => {
@@ -1892,29 +1942,34 @@ btnGeminiClear.addEventListener("click", () => {
   appendConsole("Gemini API key cleared.\n", "log-info");
 });
 
-async function explainLastError() {
-  if (!lastPythonError) return;
+async function sendGeminiTurn(userText, displayText = null) {
   const apiKey = localStorage.getItem(GEMINI_KEY_STORAGE);
   if (!apiKey) {
     openGeminiModal();
     return;
   }
 
-  btnExplainError.disabled = true;
-  btnExplainError.textContent = "Thinking…";
-  try {
-    const prompt =
-      "You are a concise Python tutor for a student. Explain why this Python error happened and show the exact fix in 3-5 short lines.\n\n" +
-      "Code:\n```python\n" + lastPythonError.code.slice(0, 3000) + "\n```\n\n" +
-      "Error:\n" + lastPythonError.error.slice(0, 1500);
+  aiChatModal.classList.remove("hidden");
+  appendAiChatBubble("user", displayText || userText);
+  const thinkingBubble = appendAiChatBubble("model", "Thinking…");
 
+  geminiChatHistory.push({ role: "user", parts: [{ text: userText }] });
+  btnAiChatSend.disabled = true;
+  btnExplainError.disabled = true;
+
+  try {
     const resp = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }]
+          systemInstruction: {
+            parts: [{
+              text: "You are a concise, helpful Python tutor for an IITM BS student. Always point out the exact line number(s) where an error or bug occurs, explain why it happened simply, and show the exact fixed line(s)."
+            }]
+          },
+          contents: geminiChatHistory
         })
       }
     );
@@ -1922,15 +1977,48 @@ async function explainLastError() {
     if (!resp.ok) {
       throw new Error(data.error?.message || `HTTP ${resp.status}`);
     }
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "No explanation returned.";
-    appendConsole(`✨ Gemini Explanation:\n${text}\n`, "log-ai");
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "No response returned.";
+    geminiChatHistory.push({ role: "model", parts: [{ text: reply }] });
+    thinkingBubble.textContent = reply;
+    aiChatMessages.scrollTop = aiChatMessages.scrollHeight;
   } catch (err) {
-    appendConsole(`Gemini error: ${err.message}\n`, "log-stderr");
+    geminiChatHistory.pop();
+    thinkingBubble.textContent = `Gemini error: ${err.message}`;
   } finally {
+    btnAiChatSend.disabled = false;
     btnExplainError.disabled = false;
-    btnExplainError.textContent = "✨ Explain Error";
+    aiChatInput.focus();
   }
 }
+
+async function explainLastError() {
+  if (!lastPythonError) return;
+  if (!localStorage.getItem(GEMINI_KEY_STORAGE)) {
+    openGeminiModal();
+    return;
+  }
+  geminiChatHistory = [];
+  aiChatMessages.innerHTML = "";
+  const numbered = formatCodeWithLineNumbers(lastPythonError.code);
+  const prompt =
+    `Explain this Python error. State the exact line number(s) where the problem is and show the fixed line(s).\n\n` +
+    `File: ${workspace.activePath}\nCode (with line numbers):\n\`\`\`python\n${numbered}\n\`\`\`\n\n` +
+    `Error:\n${lastPythonError.error.slice(0, 1500)}`;
+
+  await sendGeminiTurn(prompt, `Explain error in ${workspace.activePath}`);
+}
+
+aiChatForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = aiChatInput.value.trim();
+  if (!q) return;
+  aiChatInput.value = "";
+  // Include current line-numbered code if starting a fresh general chat
+  const textToSend = geminiChatHistory.length === 0
+    ? `Current file (${workspace.activePath}):\n\`\`\`python\n${formatCodeWithLineNumbers(editor.getValue())}\n\`\`\`\n\nQuestion: ${q}`
+    : q;
+  await sendGeminiTurn(textToSend, q);
+});
 
 btnExplainError.addEventListener("click", explainLastError);
 

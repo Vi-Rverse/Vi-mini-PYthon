@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=24" />
+  <link rel="stylesheet" href="styles.css?v=25" />
 </head>
 <body>
   <div class="app-shell">
@@ -158,7 +158,7 @@
           <span class="pane-title">Console &amp; Terminal</span>
           <div class="pane-actions">
             <button id="btn-explain-error" class="btn btn-xs btn-ai hidden" title="Ask Gemini AI to explain the last error">✨ Explain Error</button>
-            <button id="btn-ai-key" class="btn btn-xs btn-ghost" title="Set Gemini API Key">AI Key</button>
+            <button id="btn-ai-key" class="btn btn-xs btn-ghost" title="Open AI Tutor / Set Gemini Key">✨ AI</button>
             <button id="btn-clear-output" class="btn btn-xs btn-ghost">Clear</button>
           </div>
         </div>
@@ -251,6 +251,25 @@
     </div>
   </div>
 
+  <!-- AI Tutor Chat Modal (Back-and-Forth Questions) -->
+  <div id="ai-chat-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-chat-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="ai-chat-title" class="modal-title">✨ Gemini Python Tutor</h2>
+        <div class="pane-actions">
+          <button id="btn-ai-clear-chat" class="btn btn-xs btn-ghost" title="New chat">Clear</button>
+          <button id="btn-ai-open-key" class="btn btn-xs btn-ghost" title="Change Gemini API Key">Key</button>
+          <button id="btn-ai-chat-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+        </div>
+      </div>
+      <div id="ai-chat-messages" class="ai-chat-messages"></div>
+      <form id="ai-chat-form" class="ai-chat-form" autocomplete="off">
+        <input id="ai-chat-input" type="text" class="field-input" placeholder="Ask a follow-up question about your code…" required />
+        <button type="submit" id="btn-ai-chat-send" class="btn btn-primary">Send</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
@@ -261,6 +280,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=24"></script>
+  <script src="app.js?v=25"></script>
 </body>
 </html>
