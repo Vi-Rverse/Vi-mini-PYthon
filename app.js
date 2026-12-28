@@ -73,6 +73,7 @@ print("Pi:", round(math.pi, 6))
 const statusPill = document.getElementById("runtime-status");
 const statusText = statusPill.querySelector(".status-text");
 const btnRun = document.getElementById("btn-run");
+const btnStop = document.getElementById("btn-stop");
 const btnClearOutput = document.getElementById("btn-clear-output");
 const btnManualSave = document.getElementById("btn-manual-save");
 const btnSave = document.getElementById("btn-save");
@@ -86,6 +87,7 @@ const paneOutput = document.getElementById("pane-output");
 const outputBadge = document.getElementById("output-badge");
 const terminalForm = document.getElementById("terminal-form");
 const terminalInput = document.getElementById("terminal-input");
+const terminalPromptEl = terminalForm.querySelector(".terminal-prompt");
 const btnTerminalRun = document.getElementById("btn-terminal-run");
 
 // Sidebar Elements
@@ -802,110 +804,155 @@ fileInput.addEventListener("change", (e) => {
 });
 
 // ==========================================
-// Pyodide Runtime Setup + Multi-File Import
+// Pyodide Web Worker + Stop + Inline Stdin
 // ==========================================
-let pyodide = null;
+let pyWorker = null;
+let pyReady = false;
 let isRunning = false;
+let workerReqId = 0;
+const workerCallbacks = new Map();
+let pendingStdin = null; // { id, prompt }
 
-function syncWorkspaceToPyodideFS() {
-  const root = "/home/pyodide";
-  for (const [relPath, content] of Object.entries(workspace.files)) {
-    const parts = relPath.split("/");
-    let cur = root;
-    for (let i = 0; i < parts.length - 1; i++) {
-      cur += "/" + parts[i];
-      try {
-        pyodide.FS.mkdir(cur);
-      } catch (_) {}
-    }
-    pyodide.FS.writeFile(`${root}/${relPath}`, content, { encoding: "utf8" });
-  }
+function setRunningUI(running) {
+  isRunning = running;
+  btnRun.classList.toggle("hidden", running);
+  btnStop.classList.toggle("hidden", !running);
+  btnRun.disabled = running || !pyReady;
+  btnTerminalRun.disabled = !pyReady;
 }
 
-async function initPython() {
-  try {
-    pyodide = await loadPyodide({
-      stdout: (text) => appendConsole(text + "\n", "log-stdout"),
-      stderr: (text) => appendConsole(text + "\n", "log-stderr")
-    });
+function clearStdinMode() {
+  pendingStdin = null;
+  terminalForm.classList.remove("stdin-active");
+  terminalPromptEl.textContent = ">>>";
+  terminalInput.placeholder = "Python code (Shift+Enter newline, Tab complete) or help…";
+}
 
-    pyodide.globals.set("_js_prompt", (msg) => {
-      const promptText = msg ? String(msg) : "";
-      const val = window.prompt(promptText);
-      if (val === null) {
-        throw new Error("KeyboardInterrupt: Input cancelled");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const data = event.data;
+    if (data && data.type === "stdin-request") {
+      pendingStdin = { id: data.id, prompt: data.prompt || "" };
+      terminalForm.classList.add("stdin-active");
+      terminalPromptEl.textContent = "in>";
+      terminalInput.placeholder = data.prompt ? `${data.prompt} (press Enter)` : "Enter input and press Enter…";
+      if (window.innerWidth <= 768) {
+        switchMobilePane("output");
       }
-      appendConsole((promptText ? promptText + " " : "") + val + "\n", "log-input-echo");
-      return val;
-    });
-
-    await pyodide.runPythonAsync(`
-import builtins, os, sys, importlib
-def _custom_input(prompt=""):
-    return _js_prompt(prompt)
-builtins.input = _custom_input
-`);
-
-    statusPill.classList.remove("status-loading");
-    statusPill.classList.add("status-ready");
-    statusText.textContent = "Python Ready";
-    btnRun.disabled = false;
-    btnTerminalRun.disabled = false;
-    appendConsole("Python 3 WebAssembly runtime ready. Type Python or 'help' below.\n", "log-info");
-  } catch (err) {
-    statusPill.classList.remove("status-loading");
-    statusPill.classList.add("status-error");
-    statusText.textContent = "Load Failed";
-    appendConsole(`Failed to load Python runtime: ${err.message}\n`, "log-stderr");
-  }
+      terminalInput.focus();
+    }
+  });
 }
+
+function startPythonWorker() {
+  if (pyWorker) pyWorker.terminate();
+  pyReady = false;
+  setRunningUI(false);
+  statusPill.classList.remove("status-ready", "status-error");
+  statusPill.classList.add("status-loading");
+  statusText.textContent = "wait a sec...";
+
+  pyWorker = new Worker("py-worker.js?v=18");
+  pyWorker.onmessage = (e) => {
+    const msg = e.data;
+    if (msg.type === "ready") {
+      pyReady = true;
+      statusPill.classList.remove("status-loading");
+      statusPill.classList.add("status-ready");
+      statusText.textContent = "Python Ready";
+      setRunningUI(false);
+      appendConsole("Python 3 WebAssembly runtime ready. Type Python or 'help' below.\n", "log-info");
+      return;
+    }
+    if (msg.type === "boot-error") {
+      statusPill.classList.remove("status-loading");
+      statusPill.classList.add("status-error");
+      statusText.textContent = "Load Failed";
+      appendConsole(`Failed to load Python runtime: ${msg.message}\n`, "log-stderr");
+      return;
+    }
+    if (msg.type === "stdout") {
+      appendConsole(msg.text + "\n", "log-stdout");
+      return;
+    }
+    if (msg.type === "stderr") {
+      appendConsole(msg.text + "\n", "log-stderr");
+      return;
+    }
+    if (msg.id && workerCallbacks.has(msg.id)) {
+      const cb = workerCallbacks.get(msg.id);
+      workerCallbacks.delete(msg.id);
+      cb(msg);
+    }
+  };
+}
+
+function sendToWorker(payload) {
+  return new Promise((resolve) => {
+    const id = ++workerReqId;
+    workerCallbacks.set(id, resolve);
+    pyWorker.postMessage({ ...payload, id });
+  });
+}
+
+function stopPythonExecution() {
+  if (!isRunning) return;
+  if (pendingStdin && navigator.serviceWorker.controller) {
+    navigator.serviceWorker.controller.postMessage({
+      type: "stdin-response",
+      id: pendingStdin.id,
+      cancelled: true
+    });
+  }
+  clearStdinMode();
+  for (const [, cb] of workerCallbacks) {
+    cb({ type: "error", message: "KeyboardInterrupt: Stopped by user" });
+  }
+  workerCallbacks.clear();
+  appendConsole("\nKeyboardInterrupt: Stopped by user (restarting Python…)\n", "log-stderr");
+  startPythonWorker();
+}
+
+btnStop.addEventListener("click", stopPythonExecution);
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key.toLowerCase() === "c" && isRunning) {
+    const sel = window.getSelection ? window.getSelection().toString() : "";
+    if (!sel) {
+      e.preventDefault();
+      stopPythonExecution();
+    }
+  }
+});
 
 async function runPythonCode() {
-  if (!pyodide || isRunning) return;
+  if (!pyReady || isRunning) return;
 
-  isRunning = true;
-  btnRun.disabled = true;
-  btnRun.innerHTML = `<span>Running…</span>`;
-
+  setRunningUI(true);
   clearConsole();
   if (window.innerWidth <= 768) {
     switchMobilePane("output");
   }
 
   const code = editor.getValue();
-  const start = performance.now();
+  const activeDir = workspace.activePath.includes("/")
+    ? workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
+    : "";
 
-  try {
-    syncWorkspaceToPyodideFS();
-    const activeDir = workspace.activePath.includes("/")
-      ? "/home/pyodide/" + workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
-      : "/home/pyodide";
+  const res = await sendToWorker({
+    type: "run",
+    code,
+    dirPath: activeDir,
+    files: workspace.files
+  });
 
-    pyodide.globals.set("_active_dir", activeDir);
-    await pyodide.runPythonAsync(`
-import os, sys, importlib
-os.chdir(_active_dir)
-if "/home/pyodide" not in sys.path:
-    sys.path.insert(0, "/home/pyodide")
-if _active_dir not in sys.path:
-    sys.path.insert(0, _active_dir)
-importlib.invalidate_caches()
-for _mod_name, _mod in list(sys.modules.items()):
-    _mod_file = getattr(_mod, "__file__", None) or ""
-    if _mod_file.startswith("/home/pyodide"):
-        del sys.modules[_mod_name]
-`);
-
-    await pyodide.runPythonAsync(code);
-    const elapsed = ((performance.now() - start) / 1000).toFixed(2);
-    appendConsole(`\n--- Finished in ${elapsed}s ---\n`, "log-info");
-  } catch (err) {
-    appendConsole(`\n${err.message}\n`, "log-stderr");
-  } finally {
-    isRunning = false;
-    btnRun.disabled = false;
-    btnRun.innerHTML = `<span class="run-icon">▶</span><span>Run</span>`;
+  if (res.type === "run-done") {
+    appendConsole(`\n--- Finished in ${res.elapsed}s ---\n`, "log-info");
+  } else if (res.type === "error") {
+    appendConsole(`\n${res.message}\n`, "log-stderr");
   }
+  clearStdinMode();
+  setRunningUI(false);
 }
 
 btnRun.addEventListener("click", runPythonCode);
@@ -915,14 +962,119 @@ btnRun.addEventListener("click", runPythonCode);
 // ==========================================
 const cmdHistory = [];
 let historyIndex = -1;
+let terminalCwd = ""; // "" = workspace root
+
+function resolveTermPath(inputPath) {
+  const clean = (inputPath || "").replace(/\\/g, "/").trim();
+  if (!clean || clean === ".") return terminalCwd;
+  if (clean === "/" || clean === "~") return "";
+  const baseParts = clean.startsWith("/") ? [] : (terminalCwd ? terminalCwd.split("/") : []);
+  for (const seg of clean.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      baseParts.pop();
+    } else {
+      baseParts.push(seg);
+    }
+  }
+  return baseParts.join("/");
+}
+
+const SHELL_COMMANDS = ["ls", "cd", "pwd", "mkdir", "touch", "mv", "rm", "cat", "grep", "echo", "python", "pip", "clear", "help"];
+const PY_KEYWORDS = [
+  "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+  "class", "continue", "def", "del", "elif", "else", "except", "finally",
+  "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+  "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+  "print", "len", "range", "input", "int", "str", "float", "list", "dict",
+  "set", "tuple", "sum", "min", "max", "sorted", "enumerate", "zip", "open", "type", "dir", "help"
+];
+
+function autoResizeTerminalInput() {
+  terminalInput.style.height = "auto";
+  terminalInput.style.height = Math.min(terminalInput.scrollHeight, 120) + "px";
+}
+
+terminalInput.addEventListener("input", autoResizeTerminalInput);
+
+async function handleTerminalTab() {
+  const pos = terminalInput.selectionStart;
+  const before = terminalInput.value.slice(0, pos);
+  const after = terminalInput.value.slice(pos);
+  const match = before.match(/([A-Za-z0-9_./-]+)$/);
+  const token = match ? match[1] : "";
+  const prefixBeforeToken = before.slice(0, before.length - token.length);
+
+  let candidates = [];
+  const trimmedBefore = before.trimStart();
+  const isFirstWord = !trimmedBefore.includes(" ") && !trimmedBefore.includes("\n");
+  const shellArgCmds = /^(cd|ls|cat|mv|rm|python|python3)\s+/i;
+
+  if (shellArgCmds.test(trimmedBefore)) {
+    const cwdPrefix = terminalCwd ? terminalCwd + "/" : "";
+    const folders = Array.from(getAllFolderSet())
+      .filter((f) => f.startsWith(cwdPrefix))
+      .map((f) => f.slice(cwdPrefix.length) + "/");
+    const files = Object.keys(workspace.files)
+      .filter((p) => p.startsWith(cwdPrefix))
+      .map((p) => p.slice(cwdPrefix.length));
+    candidates = [...new Set([...folders, ...files])];
+  } else {
+    let pyGlobals = [];
+    if (pyReady && !isRunning) {
+      const res = await sendToWorker({ type: "globals" });
+      pyGlobals = Array.isArray(res.list) ? res.list : [];
+    }
+    candidates = [...new Set([
+      ...(isFirstWord ? SHELL_COMMANDS : []),
+      ...PY_KEYWORDS,
+      ...pyGlobals
+    ])];
+  }
+
+  const matches = candidates.filter((c) => c.startsWith(token)).sort();
+  if (matches.length === 0) return;
+
+  if (matches.length === 1) {
+    terminalInput.value = prefixBeforeToken + matches[0] + after;
+    const nextPos = prefixBeforeToken.length + matches[0].length;
+    terminalInput.setSelectionRange(nextPos, nextPos);
+    autoResizeTerminalInput();
+  } else {
+    // Find longest common prefix
+    let lcp = matches[0];
+    for (const m of matches) {
+      while (!m.startsWith(lcp) && lcp.length > 0) lcp = lcp.slice(0, -1);
+    }
+    if (lcp.length > token.length) {
+      terminalInput.value = prefixBeforeToken + lcp + after;
+      const nextPos = prefixBeforeToken.length + lcp.length;
+      terminalInput.setSelectionRange(nextPos, nextPos);
+      autoResizeTerminalInput();
+    }
+    appendConsole(matches.slice(0, 20).join("  ") + (matches.length > 20 ? "  …" : "") + "\n", "log-info");
+  }
+}
 
 terminalInput.addEventListener("keydown", (e) => {
-  if (e.key === "ArrowUp") {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    terminalForm.dispatchEvent(new Event("submit", { cancelable: true }));
+    return;
+  }
+  if (e.key === "Tab") {
+    e.preventDefault();
+    handleTerminalTab();
+    return;
+  }
+  const isSingleLine = !terminalInput.value.includes("\n");
+  if (e.key === "ArrowUp" && isSingleLine) {
     if (cmdHistory.length === 0) return;
     e.preventDefault();
     historyIndex = historyIndex === -1 ? cmdHistory.length - 1 : Math.max(0, historyIndex - 1);
     terminalInput.value = cmdHistory[historyIndex];
-  } else if (e.key === "ArrowDown") {
+    autoResizeTerminalInput();
+  } else if (e.key === "ArrowDown" && isSingleLine) {
     if (cmdHistory.length === 0 || historyIndex === -1) return;
     e.preventDefault();
     historyIndex++;
@@ -932,8 +1084,19 @@ terminalInput.addEventListener("keydown", (e) => {
     } else {
       terminalInput.value = cmdHistory[historyIndex];
     }
+    autoResizeTerminalInput();
   }
 });
+
+function parseShellArgs(str) {
+  const args = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    args.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
+  }
+  return args;
+}
 
 async function runTerminalCommand(rawCmd) {
   const cmd = rawCmd.trim();
@@ -943,8 +1106,8 @@ async function runTerminalCommand(rawCmd) {
   historyIndex = -1;
   appendConsole(`>>> ${cmd}\n`, "log-cmd");
 
-  const parts = cmd.split(/\s+/);
-  const head = parts[0].toLowerCase();
+  const parts = parseShellArgs(cmd);
+  const head = (parts[0] || "").toLowerCase();
 
   if (head === "clear" || head === "cls") {
     clearConsole();
@@ -954,9 +1117,16 @@ async function runTerminalCommand(rawCmd) {
   if (head === "help") {
     appendConsole(
       "Terminal commands:\n" +
-      "  ls                 List files & folders\n" +
+      "  ls [dir]           List files & folders\n" +
+      "  cd <dir>           Change directory (cd .. / cd ~)\n" +
+      "  pwd                Print current directory\n" +
+      "  mkdir <dir>        Create a new folder\n" +
+      "  touch <file.py>    Create a new .py file\n" +
+      "  mv <src> <dst>     Rename/move a .py file\n" +
+      "  rm <target>        Delete a file or folder\n" +
       "  cat <file>         Print a file's contents\n" +
-      "  python <file>      Run a .py file from your workspace\n" +
+      "  grep <text>        Search text across .py files\n" +
+      "  python <file>      Run a .py file\n" +
       "  pip install <pkg>  Install a Pyodide/pure-Python package\n" +
       "  clear              Clear the console\n" +
       "Or type any Python expression/statement directly (e.g. 2 + 2, x = 5).\n",
@@ -965,23 +1135,210 @@ async function runTerminalCommand(rawCmd) {
     return;
   }
 
+  if (head === "echo") {
+    appendConsole(parts.slice(1).join(" ") + "\n", "log-stdout");
+    return;
+  }
+
+  if (head === "cd") {
+    const target = resolveTermPath(parts[1] || "");
+    if (!target || getAllFolderSet().has(target)) {
+      terminalCwd = target;
+      if (pyReady && !isRunning) {
+        pyWorker.postMessage({ type: "chdir", dirPath: terminalCwd, files: workspace.files });
+      }
+      appendConsole(`/${terminalCwd}\n`, "log-info");
+    } else {
+      appendConsole(`cd: no such directory: ${parts[1]}\n`, "log-stderr");
+    }
+    return;
+  }
+
   if (head === "ls") {
-    const folders = Array.from(getAllFolderSet()).sort().map((f) => `${f}/`);
-    const files = Object.keys(workspace.files).sort();
-    appendConsole([...folders, ...files].join("  ") + "\n", "log-stdout");
+    const targetDir = parts[1] ? resolveTermPath(parts[1]) : terminalCwd;
+    const prefix = targetDir ? targetDir + "/" : "";
+    const folders = Array.from(getAllFolderSet())
+      .filter((f) => f.startsWith(prefix) && f !== targetDir && !f.slice(prefix.length).includes("/"))
+      .sort()
+      .map((f) => f.slice(prefix.length) + "/");
+    const files = Object.keys(workspace.files)
+      .filter((p) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/"))
+      .sort()
+      .map((p) => p.slice(prefix.length));
+    appendConsole((folders.length || files.length ? [...folders, ...files].join("  ") : "(empty)") + "\n", "log-stdout");
     return;
   }
 
   if (head === "pwd") {
-    const activeDir = workspace.activePath.includes("/")
-      ? "/home/pyodide/" + workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
-      : "/home/pyodide";
-    appendConsole(activeDir + "\n", "log-stdout");
+    appendConsole("/home/pyodide" + (terminalCwd ? "/" + terminalCwd : "") + "\n", "log-stdout");
+    return;
+  }
+
+  if (head === "mkdir") {
+    const rawName = parts[1];
+    if (!rawName) {
+      appendConsole("Usage: mkdir <folder_name>\n", "log-info");
+      return;
+    }
+    const target = resolveTermPath(rawName);
+    if (getAllFolderSet().has(target) || workspace.files.hasOwnProperty(target)) {
+      appendConsole(`mkdir: "${target}" already exists.\n`, "log-stderr");
+      return;
+    }
+    workspace.folders.push(target);
+    workspace.needsSync = Boolean(fbDb && currentUser);
+    persistWorkspaceLocally();
+    refreshSaveButtonUI();
+    renderFileTree();
+    if (fbDb && currentUser) scheduleCloudSave();
+    appendConsole(`Created folder ${target}/\n`, "log-info");
+    return;
+  }
+
+  if (head === "touch") {
+    let rawName = parts[1];
+    if (!rawName) {
+      appendConsole("Usage: touch <file.py>\n", "log-info");
+      return;
+    }
+    if (!rawName.toLowerCase().endsWith(".py")) rawName += ".py";
+    const target = resolveTermPath(rawName);
+    if (workspace.files.hasOwnProperty(target) || getAllFolderSet().has(target)) {
+      appendConsole(`touch: "${target}" already exists.\n`, "log-stderr");
+      return;
+    }
+    workspace.files[target] = `# ${target}\n`;
+    workspace.needsSync = Boolean(fbDb && currentUser);
+    switchActiveFile(target);
+    refreshSaveButtonUI();
+    if (fbDb && currentUser) scheduleCloudSave();
+    appendConsole(`Created ${target}\n`, "log-info");
+    return;
+  }
+
+  if (head === "mv") {
+    if (parts.length < 3) {
+      appendConsole("Usage: mv <source.py> <dest.py | folder/>\n", "log-info");
+      return;
+    }
+    const src = resolveTermPath(parts[1]);
+    if (!workspace.files.hasOwnProperty(src)) {
+      appendConsole(`mv: "${src}" not found.\n`, "log-stderr");
+      return;
+    }
+    const rawDst = parts[2];
+    const resolvedDstDir = resolveTermPath(rawDst.replace(/\/+$/, ""));
+    const srcBaseName = src.includes("/") ? src.slice(src.lastIndexOf("/") + 1) : src;
+    let dst;
+    if (rawDst.endsWith("/") || getAllFolderSet().has(resolvedDstDir)) {
+      dst = resolvedDstDir ? `${resolvedDstDir}/${srcBaseName}` : srcBaseName;
+    } else {
+      let dstFile = rawDst;
+      if (!dstFile.toLowerCase().endsWith(".py")) dstFile += ".py";
+      dst = resolveTermPath(dstFile);
+    }
+    if (workspace.files.hasOwnProperty(dst)) {
+      appendConsole(`mv: "${dst}" already exists.\n`, "log-stderr");
+      return;
+    }
+    workspace.files[dst] = workspace.files[src];
+    delete workspace.files[src];
+    if (workspace.activePath === src) workspace.activePath = dst;
+    workspace.needsSync = Boolean(fbDb && currentUser);
+    switchActiveFile(workspace.activePath);
+    refreshSaveButtonUI();
+    if (fbDb && currentUser) scheduleCloudSave();
+    appendConsole(`Moved ${src} -> ${dst}\n`, "log-info");
+    return;
+  }
+
+  if (head === "rm") {
+    const force = parts[1] === "-f";
+    const rawTarget = force ? parts[2] : parts[1];
+    if (!rawTarget) {
+      appendConsole("Usage: rm [-f] <file_or_folder>\n", "log-info");
+      return;
+    }
+    const target = resolveTermPath(rawTarget);
+    if (workspace.files.hasOwnProperty(target)) {
+      if (Object.keys(workspace.files).length <= 1) {
+        appendConsole("rm: cannot delete the last remaining file.\n", "log-stderr");
+        return;
+      }
+      if (!force) {
+        const ok = await showDialogModal({
+          title: "Delete File",
+          message: `Are you sure you want to delete "${target}"?`,
+          confirmText: "Delete",
+          danger: true
+        });
+        if (!ok) return;
+      }
+      delete workspace.files[target];
+      if (workspace.activePath === target) {
+        workspace.activePath = Object.keys(workspace.files)[0];
+        activeFilePathEl.textContent = workspace.activePath;
+        setEditorValueSilently(workspace.files[workspace.activePath]);
+      }
+      workspace.needsSync = Boolean(fbDb && currentUser);
+      persistWorkspaceLocally();
+      refreshSaveButtonUI();
+      renderFileTree();
+      if (fbDb && currentUser) scheduleCloudSave();
+      appendConsole(`Removed ${target}\n`, "log-info");
+    } else if (getAllFolderSet().has(target)) {
+      if (!force) {
+        const ok = await showDialogModal({
+          title: "Delete Folder",
+          message: `Are you sure you want to delete folder "${target}" and all .py files inside it?`,
+          confirmText: "Delete",
+          danger: true
+        });
+        if (!ok) return;
+      }
+      workspace.folders = workspace.folders.filter((f) => f !== target && !f.startsWith(target + "/"));
+      for (const p of Object.keys(workspace.files)) {
+        if (p.startsWith(target + "/")) delete workspace.files[p];
+      }
+      if (Object.keys(workspace.files).length === 0) workspace.files["main.py"] = EXAMPLES.hello;
+      if (!workspace.files[workspace.activePath]) {
+        workspace.activePath = Object.keys(workspace.files)[0];
+        activeFilePathEl.textContent = workspace.activePath;
+        setEditorValueSilently(workspace.files[workspace.activePath]);
+      }
+      workspace.needsSync = Boolean(fbDb && currentUser);
+      persistWorkspaceLocally();
+      refreshSaveButtonUI();
+      renderFileTree();
+      if (fbDb && currentUser) scheduleCloudSave();
+      appendConsole(`Removed folder ${target}/\n`, "log-info");
+    } else {
+      appendConsole(`rm: "${target}" not found.\n`, "log-stderr");
+    }
+    return;
+  }
+
+  if (head === "grep") {
+    const query = parts.slice(1).join(" ");
+    if (!query) {
+      appendConsole("Usage: grep <search_text>\n", "log-info");
+      return;
+    }
+    let matches = 0;
+    for (const [fPath, content] of Object.entries(workspace.files)) {
+      content.split("\n").forEach((line, idx) => {
+        if (line.includes(query)) {
+          appendConsole(`${fPath}:${idx + 1}: ${line}\n`, "log-stdout");
+          matches++;
+        }
+      });
+    }
+    if (matches === 0) appendConsole("No matches found.\n", "log-info");
     return;
   }
 
   if (head === "cat") {
-    const target = parts.slice(1).join(" ");
+    const target = resolveTermPath(parts.slice(1).join(" "));
     if (!target || !workspace.files.hasOwnProperty(target)) {
       appendConsole(`cat: "${target || ""}" not found in workspace.\n`, "log-stderr");
     } else {
@@ -990,23 +1347,30 @@ async function runTerminalCommand(rawCmd) {
     return;
   }
 
-  if (!pyodide) {
+  if (!pyReady) {
     appendConsole("Python is still loading, please wait a sec...\n", "log-info");
     return;
   }
 
   if (head === "python" || head === "python3") {
-    const target = parts.slice(1).join(" ") || workspace.activePath;
+    const target = parts.slice(1).join(" ") ? resolveTermPath(parts.slice(1).join(" ")) : workspace.activePath;
     if (!workspace.files.hasOwnProperty(target)) {
       appendConsole(`python: file "${target}" not found.\n`, "log-stderr");
       return;
     }
-    try {
-      syncWorkspaceToPyodideFS();
-      await pyodide.runPythonAsync(workspace.files[target]);
-    } catch (err) {
-      appendConsole(`${err.message}\n`, "log-stderr");
+    setRunningUI(true);
+    const targetDir = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    const res = await sendToWorker({
+      type: "run",
+      code: workspace.files[target],
+      dirPath: targetDir,
+      files: workspace.files
+    });
+    if (res.type === "error") {
+      appendConsole(`${res.message}\n`, "log-stderr");
     }
+    clearStdinMode();
+    setRunningUI(false);
     return;
   }
 
@@ -1016,44 +1380,47 @@ async function runTerminalCommand(rawCmd) {
       appendConsole("Usage: pip install <package_name>\n", "log-info");
       return;
     }
-    btnTerminalRun.disabled = true;
+    setRunningUI(true);
     appendConsole(`Installing ${pkgs.join(", ")}…\n`, "log-info");
-    try {
-      await pyodide.loadPackage("micropip");
-      const micropip = pyodide.pyimport("micropip");
-      await micropip.install(pkgs);
+    const res = await sendToWorker({ type: "pip", pkgs });
+    if (res.type === "pip-done") {
       appendConsole(`Successfully installed ${pkgs.join(", ")}.\n`, "log-info");
-    } catch (err) {
-      appendConsole(`pip install failed: ${err.message}\n`, "log-stderr");
-    } finally {
-      btnTerminalRun.disabled = false;
+    } else if (res.type === "error") {
+      appendConsole(`pip install failed: ${res.message}\n`, "log-stderr");
     }
+    setRunningUI(false);
     return;
   }
 
   // Otherwise execute as interactive Python REPL expression/statement
-  try {
-    syncWorkspaceToPyodideFS();
-    const result = await pyodide.runPythonAsync(cmd);
-    if (result !== undefined && result !== null) {
-      const text = typeof result.toString === "function" ? result.toString() : String(result);
-      if (text !== "None") {
-        appendConsole(text + "\n", "log-stdout");
-      }
-      if (typeof result.destroy === "function") {
-        result.destroy();
-      }
-    }
-  } catch (err) {
-    appendConsole(`${err.message}\n`, "log-stderr");
+  setRunningUI(true);
+  const res = await sendToWorker({ type: "repl", code: cmd, files: workspace.files });
+  if (res.type === "repl-done" && res.result !== null && res.result !== undefined) {
+    appendConsole(res.result + "\n", "log-stdout");
+  } else if (res.type === "error") {
+    appendConsole(`${res.message}\n`, "log-stderr");
   }
+  clearStdinMode();
+  setRunningUI(false);
 }
 
 terminalForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const cmd = terminalInput.value;
+  const val = terminalInput.value;
   terminalInput.value = "";
-  await runTerminalCommand(cmd);
+  autoResizeTerminalInput();
+
+  if (pendingStdin) {
+    const { id, prompt } = pendingStdin;
+    appendConsole((prompt ? prompt + " " : "") + val + "\n", "log-input-echo");
+    clearStdinMode();
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "stdin-response", id, value: val });
+    }
+    return;
+  }
+
+  await runTerminalCommand(val);
   terminalInput.focus();
 });
 
@@ -1276,4 +1643,4 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }
 
-initPython();
+startPythonWorker();

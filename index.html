@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=14" />
+  <link rel="stylesheet" href="styles.css?v=18" />
 </head>
 <body>
   <div class="app-shell">
@@ -67,6 +67,10 @@
         <button id="btn-run" class="btn btn-primary" disabled>
           <span class="run-icon">▶</span>
           <span>Run</span>
+        </button>
+        <button id="btn-stop" class="btn btn-danger hidden" title="Stop execution (Ctrl+C)">
+          <span>■</span>
+          <span>Stop</span>
         </button>
       </div>
     </header>
@@ -153,7 +157,7 @@
         <div id="console-output" class="console-output" aria-live="polite"></div>
         <form id="terminal-form" class="terminal-bar" autocomplete="off">
           <span class="terminal-prompt">&gt;&gt;&gt;</span>
-          <input id="terminal-input" type="text" class="terminal-input" placeholder="Python code or ls, python main.py, pip install, clear…" autocapitalize="none" autocorrect="off" spellcheck="false" />
+          <textarea id="terminal-input" rows="1" class="terminal-input" placeholder="Python code (Shift+Enter newline, Tab complete) or help…" autocapitalize="none" autocorrect="off" spellcheck="false"></textarea>
           <button type="submit" id="btn-terminal-run" class="btn btn-xs btn-primary" disabled>↵</button>
         </form>
       </section>
@@ -224,12 +228,11 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
   <!-- Firebase Compat SDKs for Cloud Sync -->
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=14"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>
