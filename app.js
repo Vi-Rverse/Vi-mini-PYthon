@@ -813,6 +813,12 @@ let linkedDirPrefix = "";
 const linkedFileHandles = new Map();
 
 function updateLinkPcButtonState() {
+  const isSupported = typeof window.showDirectoryPicker === "function" || typeof window.showOpenFilePicker === "function";
+  if (!isSupported) {
+    btnLinkPc.classList.add("hidden");
+    return;
+  }
+  btnLinkPc.classList.remove("hidden");
   const hasLinkedFiles = linkedFileHandles.size > 0;
   const hasLinkedDir = Boolean(linkedDirHandle);
   if (hasLinkedDir || hasLinkedFiles) {
@@ -895,6 +901,8 @@ const linkChoiceTarget = document.getElementById("link-choice-target");
 const btnLinkFilesPick = document.getElementById("btn-link-files-pick");
 const btnLinkFolderPick = document.getElementById("btn-link-folder-pick");
 const btnUnlinkPc = document.getElementById("btn-unlink-pc");
+
+updateLinkPcButtonState();
 
 btnLinkPc.addEventListener("click", async () => {
   if (typeof window.showDirectoryPicker !== "function" && typeof window.showOpenFilePicker !== "function") {
