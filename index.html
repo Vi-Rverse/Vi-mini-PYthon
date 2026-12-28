@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=19" />
+  <link rel="stylesheet" href="styles.css?v=20" />
 </head>
 <body>
   <div class="app-shell">
@@ -43,8 +43,8 @@
           <option value="math">Math &amp; Stats</option>
         </select>
 
-        <button id="btn-open" class="btn btn-ghost" title="Open .py file">Open</button>
-        <input id="file-input" type="file" accept=".py,.txt" hidden />
+        <button id="btn-open" class="btn btn-ghost" title="Open .py, .txt, .csv, or .json file">Open</button>
+        <input id="file-input" type="file" accept=".py,.txt,.csv,.json" hidden />
 
         <button id="btn-manual-save" class="btn btn-icon btn-ghost is-saved" title="Saved" aria-label="Save code">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -105,11 +105,17 @@
                 <line x1="9" y1="14" x2="15" y2="14"></line>
               </svg>
             </button>
-            <button id="btn-import-folder" class="btn-mini" title="Upload .py files from folder" aria-label="Upload folder">
+            <button id="btn-import-folder" class="btn-mini" title="Upload .py/.txt/.csv files from folder" aria-label="Upload folder">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="17 8 12 3 7 8"></polyline>
                 <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </button>
+            <button id="btn-link-pc" class="btn-mini" title="Link real PC folder (Desktop Chrome/Edge)" aria-label="Link PC folder">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
               </svg>
             </button>
             <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
@@ -233,6 +239,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=19"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>

@@ -1,8 +1,15 @@
 const LEGACY_STORAGE_KEY = "pypocket_saved_code";
 const WORKSPACE_KEY = "mini_python_workspace_v1";
-const MAX_FILE_BYTES = 200 * 1024; // 200 KB max per .py file
+const ALLOWED_EXTS = [".py", ".txt", ".csv", ".json"];
+const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024; // 5 MB max local file (for CSV/TXT)
+const MAX_FILE_BYTES = 200 * 1024; // 200 KB max per file for cloud sync
 const MAX_WORKSPACE_BYTES = 800 * 1024; // 800 KB total cloud workspace limit
 const IGNORED_DIRS = new Set(["node_modules", ".git", "__pycache__", ".venv", "venv", ".idea", ".vscode"]);
+
+function isAllowedFileName(name) {
+  const lower = (name || "").toLowerCase();
+  return ALLOWED_EXTS.some((ext) => lower.endsWith(ext));
+}
 
 // Paste your Firebase config object here (from Firebase Console -> Project Settings)
 const FIREBASE_CONFIG = {
@@ -97,6 +104,7 @@ const fileTreeEl = document.getElementById("file-tree");
 const btnNewFile = document.getElementById("btn-new-file");
 const btnNewFolder = document.getElementById("btn-new-folder");
 const btnImportFolder = document.getElementById("btn-import-folder");
+const btnLinkPc = document.getElementById("btn-link-pc");
 const folderInput = document.getElementById("folder-input");
 const activeFilePathEl = document.getElementById("active-file-path");
 
@@ -276,6 +284,7 @@ editor.on("change", () => {
   workspace.needsSync = Boolean(fbDb && currentUser);
   persistWorkspaceLocally();
   refreshSaveButtonUI();
+  writeLinkedPcFile(workspace.activePath, workspace.files[workspace.activePath]);
   if (fbDb && currentUser) {
     scheduleCloudSave();
   }
@@ -534,7 +543,89 @@ btnNewFolder.addEventListener("click", async () => {
   if (fbDb && currentUser) scheduleCloudSave();
 });
 
-// Strict .py-only & size-filtered folder import (rejects duplicates)
+// Real PC Folder Linking (Desktop Chrome / Edge File System Access API)
+let linkedDirHandle = null;
+
+async function writeLinkedPcFile(relPath, content) {
+  if (!linkedDirHandle) return;
+  try {
+    const parts = relPath.split("/");
+    let dir = linkedDirHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: true });
+    }
+    const fileHandle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(content);
+    await writable.close();
+  } catch (_) {}
+}
+
+async function readLinkedDirectoryRecursive(dirHandle, prefix = "", stats = { imported: 0, skipped: 0, first: null }) {
+  for await (const [name, handle] of dirHandle.entries()) {
+    if (handle.kind === "directory") {
+      if (IGNORED_DIRS.has(name)) {
+        stats.skipped++;
+        continue;
+      }
+      const subPath = prefix ? `${prefix}/${name}` : name;
+      if (!workspace.folders.includes(subPath)) workspace.folders.push(subPath);
+      await readLinkedDirectoryRecursive(handle, subPath, stats);
+    } else if (handle.kind === "file") {
+      if (!isAllowedFileName(name)) {
+        stats.skipped++;
+        continue;
+      }
+      const file = await handle.getFile();
+      if (file.size > MAX_LOCAL_FILE_BYTES) {
+        stats.skipped++;
+        continue;
+      }
+      const relPath = prefix ? `${prefix}/${name}` : name;
+      workspace.files[relPath] = await file.text();
+      stats.imported++;
+      if (!stats.first) stats.first = relPath;
+    }
+  }
+  return stats;
+}
+
+btnLinkPc.addEventListener("click", async () => {
+  if (typeof window.showDirectoryPicker !== "function") {
+    await showDialogModal({
+      title: "Not Supported Here",
+      message: "Direct PC folder linking only works on Desktop Chrome or Edge. On mobile/other browsers, use Upload & Download.",
+      confirmText: "OK",
+      hideCancel: true
+    });
+    return;
+  }
+  try {
+    linkedDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+    const stats = await readLinkedDirectoryRecursive(linkedDirHandle);
+    if (stats.imported > 0) {
+      workspace.needsSync = Boolean(fbDb && currentUser);
+      switchActiveFile(stats.first);
+      refreshSaveButtonUI();
+      if (fbDb && currentUser) scheduleCloudSave();
+    } else {
+      renderFileTree();
+    }
+    btnLinkPc.style.borderColor = "var(--success)";
+    btnLinkPc.style.color = "var(--success)";
+    appendConsole(
+      `Linked PC folder "${linkedDirHandle.name}": loaded ${stats.imported} file(s)` +
+      (stats.skipped > 0 ? ` (skipped ${stats.skipped} unsupported or >5MB item(s)).\n` : ".\n"),
+      "log-info"
+    );
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      appendConsole(`Link PC folder failed: ${err.message}\n`, "log-stderr");
+    }
+  }
+});
+
+// Strict allowed-extension & 5MB size-filtered folder import (rejects duplicates)
 btnImportFolder.addEventListener("click", () => folderInput.click());
 folderInput.addEventListener("change", async (e) => {
   const picked = Array.from(e.target.files || []);
@@ -544,7 +635,6 @@ folderInput.addEventListener("change", async (e) => {
   let imported = 0;
   let skipped = 0;
   const duplicates = [];
-  let currentBytes = getWorkspaceByteSize();
   let firstImportedPath = null;
   const existingFolders = getAllFolderSet();
 
@@ -555,11 +645,11 @@ folderInput.addEventListener("change", async (e) => {
       skipped++;
       continue;
     }
-    if (!file.name.toLowerCase().endsWith(".py")) {
+    if (!isAllowedFileName(file.name)) {
       skipped++;
       continue;
     }
-    if (file.size > MAX_FILE_BYTES || currentBytes + file.size > MAX_WORKSPACE_BYTES) {
+    if (file.size > MAX_LOCAL_FILE_BYTES) {
       skipped++;
       continue;
     }
@@ -578,7 +668,6 @@ folderInput.addEventListener("change", async (e) => {
 
     const text = await file.text();
     workspace.files[relPath] = text;
-    currentBytes += file.size;
     imported++;
     if (!firstImportedPath) firstImportedPath = relPath;
 
@@ -606,7 +695,7 @@ folderInput.addEventListener("change", async (e) => {
   }
 
   appendConsole(
-    `Imported ${imported} .py file(s)` + (skipped > 0 ? ` (skipped ${skipped} non-.py or >200KB file(s)).\n` : ".\n"),
+    `Imported ${imported} file(s)` + (skipped > 0 ? ` (skipped ${skipped} unsupported or >5MB file(s)).\n` : ".\n"),
     "log-info"
   );
 });
@@ -768,18 +857,18 @@ btnExportZip.addEventListener("click", async () => {
   exportModal.classList.add("hidden");
 });
 
-// Open .py file
+// Open .py / .txt / .csv / .json file (up to 5 MB)
 btnOpen.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", (e) => {
   const file = e.target.files[0];
   e.target.value = "";
   if (!file) return;
-  if (!file.name.toLowerCase().endsWith(".py")) {
-    appendConsole(`Skipped "${file.name}": only .py files are allowed.\n`, "log-stderr");
+  if (!isAllowedFileName(file.name)) {
+    appendConsole(`Skipped "${file.name}": only .py, .txt, .csv, .json files are allowed.\n`, "log-stderr");
     return;
   }
-  if (file.size > MAX_FILE_BYTES) {
-    appendConsole(`Skipped "${file.name}": file exceeds 200 KB limit.\n`, "log-stderr");
+  if (file.size > MAX_LOCAL_FILE_BYTES) {
+    appendConsole(`Skipped "${file.name}": file exceeds 5 MB limit.\n`, "log-stderr");
     return;
   }
   const reader = new FileReader();
@@ -1527,6 +1616,19 @@ if (isFirebaseConfigured) {
   });
 }
 
+function getCloudSyncableFiles() {
+  const out = {};
+  let total = 0;
+  for (const [path, content] of Object.entries(workspace.files)) {
+    const size = new Blob([content]).size;
+    if (size <= MAX_FILE_BYTES && total + size <= MAX_WORKSPACE_BYTES) {
+      out[path] = content;
+      total += size;
+    }
+  }
+  return out;
+}
+
 async function saveToCloudNow() {
   persistWorkspaceLocally();
   if (!fbDb || !currentUser) {
@@ -1542,21 +1644,14 @@ async function saveToCloudNow() {
     refreshSaveButtonUI();
     return;
   }
-  if (getWorkspaceByteSize() > MAX_WORKSPACE_BYTES) {
-    btnAuth.textContent = "Too Large";
-    workspace.needsSync = true;
-    persistWorkspaceLocally();
-    refreshSaveButtonUI();
-    appendConsole("Cloud sync skipped: total workspace exceeds 800 KB limit.\n", "log-stderr");
-    return;
-  }
 
+  const syncFiles = getCloudSyncableFiles();
   btnAuth.textContent = "Saving…";
   try {
     await fbDb.collection("scripts").doc(currentUser.uid).set({
-      activePath: workspace.activePath,
+      activePath: syncFiles[workspace.activePath] ? workspace.activePath : Object.keys(syncFiles)[0] || "main.py",
       folders: workspace.folders,
-      files: workspace.files,
+      files: syncFiles,
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
     workspace.needsSync = false;
