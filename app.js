@@ -242,8 +242,15 @@ async function getDeviceBinaryFilesMap() {
 }
 
 async function writeLinkedPcFile(relPath, content) {
-  if (!linkedDirHandle) return;
   try {
+    if (linkedFileHandles.has(relPath)) {
+      const fileHandle = linkedFileHandles.get(relPath);
+      const writable = await fileHandle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return;
+    }
+    if (!linkedDirHandle) return;
     const parts = relPath.split("/");
     let dir = linkedDirHandle;
     for (let i = 0; i < parts.length - 1; i++) {
@@ -783,8 +790,9 @@ btnNewFolder.addEventListener("click", async () => {
   if (fbDb && currentUser) scheduleCloudSave();
 });
 
-// Real PC Folder Linking (Desktop Chrome / Edge File System Access API)
+// Real PC File & Folder Linking (Desktop Chrome / Edge File System Access API)
 let linkedDirHandle = null;
+const linkedFileHandles = new Map();
 
 const largeFileModal = document.getElementById("large-file-modal");
 const largeWarnSummary = document.getElementById("large-warn-summary");
@@ -846,14 +854,104 @@ async function readLinkedDirectoryRecursive(dirHandle, prefix = "", stats = { im
   return stats;
 }
 
+const linkChoiceModal = document.getElementById("link-choice-modal");
+const btnLinkChoiceClose = document.getElementById("btn-link-choice-close");
+const linkChoiceTarget = document.getElementById("link-choice-target");
+const btnLinkFilesPick = document.getElementById("btn-link-files-pick");
+const btnLinkFolderPick = document.getElementById("btn-link-folder-pick");
+
 btnLinkPc.addEventListener("click", async () => {
-  if (typeof window.showDirectoryPicker !== "function") {
+  if (typeof window.showDirectoryPicker !== "function" && typeof window.showOpenFilePicker !== "function") {
     await showDialogModal({
       title: "Not Supported Here",
-      message: "Direct PC folder linking only works on Desktop Chrome or Edge. On mobile/other browsers, use Upload & Download.",
+      message: "Direct PC file/folder linking only works on Desktop Chrome or Edge. On mobile/other browsers, use Upload & Download.",
       confirmText: "OK",
       hideCancel: true
     });
+    return;
+  }
+  linkChoiceTarget.textContent = selectedFolder
+    ? `Link into "${selectedFolder}/" — edits save straight back to your PC disk (up to 200 MB local):`
+    : "Link individual files or a whole folder directly to your PC disk (up to 200 MB local):";
+  linkChoiceModal.classList.remove("hidden");
+});
+
+btnLinkChoiceClose.addEventListener("click", () => linkChoiceModal.classList.add("hidden"));
+linkChoiceModal.addEventListener("click", (e) => {
+  if (e.target === linkChoiceModal) linkChoiceModal.classList.add("hidden");
+});
+
+btnLinkFilesPick.addEventListener("click", async () => {
+  linkChoiceModal.classList.add("hidden");
+  if (typeof window.showOpenFilePicker !== "function") {
+    appendConsole("Linking individual files is not supported in this browser.\n", "log-stderr");
+    return;
+  }
+  try {
+    const handles = await window.showOpenFilePicker({
+      multiple: true,
+      types: [
+        {
+          description: "Python & Data Files (.py, .csv, .txt, .json)",
+          accept: { "text/plain": [".py", ".csv", ".txt", ".json"] }
+        }
+      ]
+    });
+    const prefix = selectedFolder ? selectedFolder + "/" : "";
+    let imported = 0;
+    let skipped = 0;
+    let firstPath = null;
+    let maxBytes = 0;
+    let largestName = null;
+
+    for (const handle of handles) {
+      const file = await handle.getFile();
+      if (!isAllowedFileName(file.name) || file.size > MAX_DEVICE_ONLY_BYTES) {
+        skipped++;
+        continue;
+      }
+      const relPath = prefix + file.name;
+      linkedFileHandles.set(relPath, handle);
+      if (file.size > MAX_LOCAL_FILE_BYTES) {
+        deviceLargeFiles.set(relPath, { size: file.size, fileHandle: handle });
+        delete workspace.files[relPath];
+      } else {
+        workspace.files[relPath] = await file.text();
+        deviceLargeFiles.delete(relPath);
+      }
+      imported++;
+      if (!firstPath) firstPath = relPath;
+      if (file.size > maxBytes) {
+        maxBytes = file.size;
+        largestName = file.name;
+      }
+    }
+
+    if (imported > 0) {
+      workspace.needsSync = Boolean(fbDb && currentUser);
+      await switchActiveFile(firstPath);
+      refreshSaveButtonUI();
+      if (fbDb && currentUser) scheduleCloudSave();
+      btnLinkPc.style.borderColor = "var(--success)";
+      btnLinkPc.style.color = "var(--success)";
+    }
+    appendConsole(
+      `Linked ${imported} PC file(s)` +
+      (skipped > 0 ? ` (skipped ${skipped} unsupported or >200MB file(s)).\n` : ".\n"),
+      "log-info"
+    );
+    maybeShowLargeFileWarning(maxBytes, largestName);
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      appendConsole(`Link PC files failed: ${err.message}\n`, "log-stderr");
+    }
+  }
+});
+
+btnLinkFolderPick.addEventListener("click", async () => {
+  linkChoiceModal.classList.add("hidden");
+  if (typeof window.showDirectoryPicker !== "function") {
+    appendConsole("Linking folders is not supported in this browser.\n", "log-stderr");
     return;
   }
   try {
@@ -861,7 +959,7 @@ btnLinkPc.addEventListener("click", async () => {
     const stats = await readLinkedDirectoryRecursive(linkedDirHandle);
     if (stats.imported > 0) {
       workspace.needsSync = Boolean(fbDb && currentUser);
-      switchActiveFile(stats.first);
+      await switchActiveFile(stats.first);
       refreshSaveButtonUI();
       if (fbDb && currentUser) scheduleCloudSave();
     } else {
@@ -871,7 +969,7 @@ btnLinkPc.addEventListener("click", async () => {
     btnLinkPc.style.color = "var(--success)";
     appendConsole(
       `Linked PC folder "${linkedDirHandle.name}": loaded ${stats.imported} file(s)` +
-      (stats.skipped > 0 ? ` (skipped ${stats.skipped} unsupported or >5MB item(s)).\n` : ".\n"),
+      (stats.skipped > 0 ? ` (skipped ${stats.skipped} unsupported or >200MB item(s)).\n` : ".\n"),
       "log-info"
     );
     maybeShowLargeFileWarning(stats.maxBytes, stats.largestName);
