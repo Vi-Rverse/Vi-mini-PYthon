@@ -84,6 +84,9 @@ const mobileTabs = document.querySelectorAll(".mobile-tab");
 const paneEditor = document.getElementById("pane-editor");
 const paneOutput = document.getElementById("pane-output");
 const outputBadge = document.getElementById("output-badge");
+const terminalForm = document.getElementById("terminal-form");
+const terminalInput = document.getElementById("terminal-input");
+const btnTerminalRun = document.getElementById("btn-terminal-run");
 
 // Sidebar Elements
 const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
@@ -847,7 +850,8 @@ builtins.input = _custom_input
     statusPill.classList.add("status-ready");
     statusText.textContent = "Python Ready";
     btnRun.disabled = false;
-    appendConsole("Python 3 WebAssembly runtime ready.\n", "log-info");
+    btnTerminalRun.disabled = false;
+    appendConsole("Python 3 WebAssembly runtime ready. Type Python or 'help' below.\n", "log-info");
   } catch (err) {
     statusPill.classList.remove("status-loading");
     statusPill.classList.add("status-error");
@@ -905,6 +909,153 @@ for _mod_name, _mod in list(sys.modules.items()):
 }
 
 btnRun.addEventListener("click", runPythonCode);
+
+// ==========================================
+// Interactive Terminal (Python REPL + Shell)
+// ==========================================
+const cmdHistory = [];
+let historyIndex = -1;
+
+terminalInput.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp") {
+    if (cmdHistory.length === 0) return;
+    e.preventDefault();
+    historyIndex = historyIndex === -1 ? cmdHistory.length - 1 : Math.max(0, historyIndex - 1);
+    terminalInput.value = cmdHistory[historyIndex];
+  } else if (e.key === "ArrowDown") {
+    if (cmdHistory.length === 0 || historyIndex === -1) return;
+    e.preventDefault();
+    historyIndex++;
+    if (historyIndex >= cmdHistory.length) {
+      historyIndex = -1;
+      terminalInput.value = "";
+    } else {
+      terminalInput.value = cmdHistory[historyIndex];
+    }
+  }
+});
+
+async function runTerminalCommand(rawCmd) {
+  const cmd = rawCmd.trim();
+  if (!cmd) return;
+
+  cmdHistory.push(cmd);
+  historyIndex = -1;
+  appendConsole(`>>> ${cmd}\n`, "log-cmd");
+
+  const parts = cmd.split(/\s+/);
+  const head = parts[0].toLowerCase();
+
+  if (head === "clear" || head === "cls") {
+    clearConsole();
+    return;
+  }
+
+  if (head === "help") {
+    appendConsole(
+      "Terminal commands:\n" +
+      "  ls                 List files & folders\n" +
+      "  cat <file>         Print a file's contents\n" +
+      "  python <file>      Run a .py file from your workspace\n" +
+      "  pip install <pkg>  Install a Pyodide/pure-Python package\n" +
+      "  clear              Clear the console\n" +
+      "Or type any Python expression/statement directly (e.g. 2 + 2, x = 5).\n",
+      "log-info"
+    );
+    return;
+  }
+
+  if (head === "ls") {
+    const folders = Array.from(getAllFolderSet()).sort().map((f) => `${f}/`);
+    const files = Object.keys(workspace.files).sort();
+    appendConsole([...folders, ...files].join("  ") + "\n", "log-stdout");
+    return;
+  }
+
+  if (head === "pwd") {
+    const activeDir = workspace.activePath.includes("/")
+      ? "/home/pyodide/" + workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
+      : "/home/pyodide";
+    appendConsole(activeDir + "\n", "log-stdout");
+    return;
+  }
+
+  if (head === "cat") {
+    const target = parts.slice(1).join(" ");
+    if (!target || !workspace.files.hasOwnProperty(target)) {
+      appendConsole(`cat: "${target || ""}" not found in workspace.\n`, "log-stderr");
+    } else {
+      appendConsole(workspace.files[target] + (workspace.files[target].endsWith("\n") ? "" : "\n"), "log-stdout");
+    }
+    return;
+  }
+
+  if (!pyodide) {
+    appendConsole("Python is still loading, please wait a sec...\n", "log-info");
+    return;
+  }
+
+  if (head === "python" || head === "python3") {
+    const target = parts.slice(1).join(" ") || workspace.activePath;
+    if (!workspace.files.hasOwnProperty(target)) {
+      appendConsole(`python: file "${target}" not found.\n`, "log-stderr");
+      return;
+    }
+    try {
+      syncWorkspaceToPyodideFS();
+      await pyodide.runPythonAsync(workspace.files[target]);
+    } catch (err) {
+      appendConsole(`${err.message}\n`, "log-stderr");
+    }
+    return;
+  }
+
+  if (head === "pip" && parts[1] && parts[1].toLowerCase() === "install") {
+    const pkgs = parts.slice(2);
+    if (pkgs.length === 0) {
+      appendConsole("Usage: pip install <package_name>\n", "log-info");
+      return;
+    }
+    btnTerminalRun.disabled = true;
+    appendConsole(`Installing ${pkgs.join(", ")}…\n`, "log-info");
+    try {
+      await pyodide.loadPackage("micropip");
+      const micropip = pyodide.pyimport("micropip");
+      await micropip.install(pkgs);
+      appendConsole(`Successfully installed ${pkgs.join(", ")}.\n`, "log-info");
+    } catch (err) {
+      appendConsole(`pip install failed: ${err.message}\n`, "log-stderr");
+    } finally {
+      btnTerminalRun.disabled = false;
+    }
+    return;
+  }
+
+  // Otherwise execute as interactive Python REPL expression/statement
+  try {
+    syncWorkspaceToPyodideFS();
+    const result = await pyodide.runPythonAsync(cmd);
+    if (result !== undefined && result !== null) {
+      const text = typeof result.toString === "function" ? result.toString() : String(result);
+      if (text !== "None") {
+        appendConsole(text + "\n", "log-stdout");
+      }
+      if (typeof result.destroy === "function") {
+        result.destroy();
+      }
+    }
+  } catch (err) {
+    appendConsole(`${err.message}\n`, "log-stderr");
+  }
+}
+
+terminalForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const cmd = terminalInput.value;
+  terminalInput.value = "";
+  await runTerminalCommand(cmd);
+  terminalInput.focus();
+});
 
 // ==========================================
 // Cloud Sync (Firebase Auth + Firestore)

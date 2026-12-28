@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=13" />
+  <link rel="stylesheet" href="styles.css?v=14" />
 </head>
 <body>
   <div class="app-shell">
@@ -145,12 +145,17 @@
       <!-- Output / Console Pane -->
       <section id="pane-output" class="pane pane-output">
         <div class="pane-header">
-          <span class="pane-title">Console Output</span>
+          <span class="pane-title">Console &amp; Terminal</span>
           <div class="pane-actions">
             <button id="btn-clear-output" class="btn btn-xs btn-ghost">Clear</button>
           </div>
         </div>
         <div id="console-output" class="console-output" aria-live="polite"></div>
+        <form id="terminal-form" class="terminal-bar" autocomplete="off">
+          <span class="terminal-prompt">&gt;&gt;&gt;</span>
+          <input id="terminal-input" type="text" class="terminal-input" placeholder="Python code or ls, python main.py, pip install, clear…" autocapitalize="none" autocorrect="off" spellcheck="false" />
+          <button type="submit" id="btn-terminal-run" class="btn btn-xs btn-primary" disabled>↵</button>
+        </form>
       </section>
     </main>
   </div>
@@ -225,6 +230,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=13"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>
