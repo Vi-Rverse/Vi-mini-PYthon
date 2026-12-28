@@ -73,6 +73,43 @@ builtins.input = _custom_input
   }
 }
 
+async function loadAllWorkspaceImports(primaryCode, files) {
+  let combined = primaryCode || "";
+  for (const [path, content] of Object.entries(files || {})) {
+    if (path.toLowerCase().endsWith(".py")) {
+      combined += "\n" + content;
+    }
+  }
+  await pyodide.loadPackagesFromImports(combined, {
+    messageCallback: (text) => self.postMessage({ type: "pkg-status", text })
+  });
+  // Patch matplotlib.pyplot.show() if matplotlib was loaded so charts render inline
+  const hasMpl = pyodide.runPython("'matplotlib.pyplot' in sys.modules or 'matplotlib' in sys.modules");
+  if (hasMpl) {
+    pyodide.globals.set("_emit_plot_png", (b64) => {
+      self.postMessage({ type: "image", dataUrl: "data:image/png;base64," + b64 });
+    });
+    await pyodide.runPythonAsync(`
+import io, base64
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as _plt
+    def _mini_py_show(*args, **kwargs):
+        for _num in _plt.get_fignums():
+            _fig = _plt.figure(_num)
+            _buf = io.BytesIO()
+            _fig.savefig(_buf, format="png", bbox_inches="tight", dpi=130)
+            _buf.seek(0)
+            _emit_plot_png(base64.b64encode(_buf.read()).decode("ascii"))
+        _plt.close("all")
+    _plt.show = _mini_py_show
+except Exception:
+    pass
+`);
+  }
+}
+
 self.onmessage = async (e) => {
   const msg = e.data;
   if (!pyodide) return;
@@ -81,9 +118,7 @@ self.onmessage = async (e) => {
     const start = performance.now();
     try {
       await prepareEnv(msg.dirPath, msg.files, true);
-      await pyodide.loadPackagesFromImports(msg.code, {
-        messageCallback: (text) => self.postMessage({ type: "pkg-status", text })
-      });
+      await loadAllWorkspaceImports(msg.code, msg.files);
       await pyodide.runPythonAsync(msg.code);
       const elapsed = ((performance.now() - start) / 1000).toFixed(2);
       self.postMessage({ type: "run-done", id: msg.id, elapsed });
@@ -93,9 +128,7 @@ self.onmessage = async (e) => {
   } else if (msg.type === "repl") {
     try {
       syncFilesToFS(msg.files);
-      await pyodide.loadPackagesFromImports(msg.code, {
-        messageCallback: (text) => self.postMessage({ type: "pkg-status", text })
-      });
+      await loadAllWorkspaceImports(msg.code, msg.files);
       const result = await pyodide.runPythonAsync(msg.code);
       let text = null;
       if (result !== undefined && result !== null) {

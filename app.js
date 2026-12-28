@@ -204,9 +204,90 @@ let workspace = loadWorkspace();
 let selectedFolder = "";
 const collapsedFolders = new Set();
 
-function persistWorkspaceLocally() {
-  localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+function openLargeFilesDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error("No IndexedDB"));
+    const req = indexedDB.open("mini_python_large_files", 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains("files")) {
+        req.result.createObjectStore("files");
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
 }
+
+async function saveLargeFilesToIDB(largeFilesMap) {
+  try {
+    const db = await openLargeFilesDB();
+    const tx = db.transaction("files", "readwrite");
+    const store = tx.objectStore("files");
+    store.clear();
+    for (const [k, v] of Object.entries(largeFilesMap)) {
+      store.put(v, k);
+    }
+  } catch (_) {}
+}
+
+async function hydrateLargeFilesFromIDB() {
+  try {
+    const db = await openLargeFilesDB();
+    const tx = db.transaction("files", "readonly");
+    const store = tx.objectStore("files");
+    const req = store.openCursor();
+    let added = false;
+    req.onsuccess = (e) => {
+      const cursor = e.target.result;
+      if (cursor) {
+        if (!workspace.files.hasOwnProperty(cursor.key)) {
+          workspace.files[cursor.key] = cursor.value;
+          added = true;
+        }
+        cursor.continue();
+      } else if (added) {
+        renderFileTree();
+        if (workspace.files[workspace.activePath]) {
+          activeFilePathEl.textContent = workspace.activePath;
+          setEditorValueSilently(workspace.files[workspace.activePath]);
+        }
+      }
+    };
+  } catch (_) {}
+}
+
+function persistWorkspaceLocally() {
+  const smallFiles = {};
+  const largeFiles = {};
+  for (const [path, content] of Object.entries(workspace.files)) {
+    if (new Blob([content]).size <= MAX_FILE_BYTES) {
+      smallFiles[path] = content;
+    } else {
+      largeFiles[path] = content;
+    }
+  }
+  try {
+    localStorage.setItem(WORKSPACE_KEY, JSON.stringify({
+      activePath: workspace.activePath,
+      folders: workspace.folders,
+      files: smallFiles,
+      needsSync: workspace.needsSync
+    }));
+  } catch (_) {
+    // Fallback if localStorage quota is tight: save metadata + active file only
+    try {
+      localStorage.setItem(WORKSPACE_KEY, JSON.stringify({
+        activePath: workspace.activePath,
+        folders: workspace.folders,
+        files: { [workspace.activePath]: workspace.files[workspace.activePath] || "" },
+        needsSync: workspace.needsSync
+      }));
+    } catch (_) {}
+  }
+  saveLargeFilesToIDB(largeFiles);
+}
+
+hydrateLargeFilesFromIDB();
 
 function getWorkspaceByteSize(filesObj = workspace.files) {
   let total = 0;
@@ -972,6 +1053,18 @@ function startPythonWorker() {
       appendConsole(msg.text + "\n", "log-info");
       return;
     }
+    if (msg.type === "image") {
+      const img = document.createElement("img");
+      img.src = msg.dataUrl;
+      img.alt = "Matplotlib plot";
+      img.className = "console-image";
+      consoleOutput.appendChild(img);
+      consoleOutput.scrollTop = consoleOutput.scrollHeight;
+      if (!paneOutput.classList.contains("active")) {
+        outputBadge.classList.remove("hidden");
+      }
+      return;
+    }
     if (msg.id && workerCallbacks.has(msg.id)) {
       const cb = workerCallbacks.get(msg.id);
       workerCallbacks.delete(msg.id);
@@ -1571,10 +1664,17 @@ if (isFirebaseConfigured) {
         if (snap.exists) {
           const data = snap.data();
           if (data.files && typeof data.files === "object" && Object.keys(data.files).length > 0) {
-            const remoteStr = JSON.stringify({ files: data.files, folders: data.folders || [] });
+            // Preserve any local-only (>200KB) files that aren't stored in Firestore
+            const mergedFiles = { ...data.files };
+            for (const [lPath, lContent] of Object.entries(workspace.files)) {
+              if (new Blob([lContent]).size > MAX_FILE_BYTES && !mergedFiles.hasOwnProperty(lPath)) {
+                mergedFiles[lPath] = lContent;
+              }
+            }
+            const remoteStr = JSON.stringify({ files: mergedFiles, folders: data.folders || [] });
             const localStr = JSON.stringify({ files: workspace.files, folders: workspace.folders });
             if (remoteStr !== localStr) {
-              workspace.files = data.files;
+              workspace.files = mergedFiles;
               workspace.folders = Array.isArray(data.folders) ? data.folders : [];
               if (!workspace.files[workspace.activePath]) {
                 workspace.activePath = data.activePath && workspace.files[data.activePath]

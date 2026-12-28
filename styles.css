@@ -537,6 +537,16 @@ html, body {
   font-weight: 600;
 }
 
+.console-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  margin: 8px 0;
+  background: #ffffff;
+  border: 1px solid var(--border);
+}
+
 /* Interactive Terminal Bar */
 .terminal-bar {
   display: flex;
