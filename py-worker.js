@@ -81,6 +81,9 @@ self.onmessage = async (e) => {
     const start = performance.now();
     try {
       await prepareEnv(msg.dirPath, msg.files, true);
+      await pyodide.loadPackagesFromImports(msg.code, {
+        messageCallback: (text) => self.postMessage({ type: "pkg-status", text })
+      });
       await pyodide.runPythonAsync(msg.code);
       const elapsed = ((performance.now() - start) / 1000).toFixed(2);
       self.postMessage({ type: "run-done", id: msg.id, elapsed });
@@ -90,6 +93,9 @@ self.onmessage = async (e) => {
   } else if (msg.type === "repl") {
     try {
       syncFilesToFS(msg.files);
+      await pyodide.loadPackagesFromImports(msg.code, {
+        messageCallback: (text) => self.postMessage({ type: "pkg-status", text })
+      });
       const result = await pyodide.runPythonAsync(msg.code);
       let text = null;
       if (result !== undefined && result !== null) {

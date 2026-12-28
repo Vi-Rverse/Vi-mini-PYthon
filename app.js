@@ -852,7 +852,7 @@ function startPythonWorker() {
   statusPill.classList.add("status-loading");
   statusText.textContent = "wait a sec...";
 
-  pyWorker = new Worker("py-worker.js?v=18");
+  pyWorker = new Worker("py-worker.js?v=19");
   pyWorker.onmessage = (e) => {
     const msg = e.data;
     if (msg.type === "ready") {
@@ -877,6 +877,10 @@ function startPythonWorker() {
     }
     if (msg.type === "stderr") {
       appendConsole(msg.text + "\n", "log-stderr");
+      return;
+    }
+    if (msg.type === "pkg-status") {
+      appendConsole(msg.text + "\n", "log-info");
       return;
     }
     if (msg.id && workerCallbacks.has(msg.id)) {
