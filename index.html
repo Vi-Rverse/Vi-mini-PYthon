@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=28" />
+  <link rel="stylesheet" href="styles.css?v=29" />
 </head>
 <body>
   <div class="app-shell">
@@ -44,7 +44,7 @@
         </select>
 
         <button id="btn-open" class="btn btn-ghost" title="Open .py, .txt, .csv, or .json file">Open</button>
-        <input id="file-input" type="file" accept=".py,.txt,.csv,.json" hidden />
+        <input id="file-input" type="file" accept=".py,.txt,.csv,.json" multiple hidden />
 
         <button id="btn-manual-save" class="btn btn-icon btn-ghost is-saved" title="Saved" aria-label="Save code">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -291,6 +291,21 @@
     </div>
   </div>
 
+  <!-- Upload Choice Modal (Files vs Folder) -->
+  <div id="upload-choice-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upload-choice-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="upload-choice-title" class="modal-title">Upload to Workspace</h2>
+        <button id="btn-upload-choice-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p id="upload-choice-target" class="modal-subtitle">Choose whether to pick individual files (.py, .csv, .txt, .json) or a whole folder.</p>
+      <div class="oauth-buttons">
+        <button type="button" id="btn-upload-files-pick" class="btn btn-primary">Upload Files (.py, .csv, .txt, .json)</button>
+        <button type="button" id="btn-upload-folder-pick" class="btn btn-ghost">Upload Entire Folder</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
@@ -301,6 +316,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=28"></script>
+  <script src="app.js?v=29"></script>
 </body>
 </html>

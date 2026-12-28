@@ -1,4 +1,4 @@
-const CACHE_NAME = "mini-python-v28";
+const CACHE_NAME = "mini-python-v29";
 const ASSETS = [
   "./",
   "./index.html",

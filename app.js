@@ -348,6 +348,11 @@ const editor = CodeMirror.fromTextArea(document.getElementById("code-editor"), {
 let isRemoteUpdate = false;
 function setEditorValueSilently(code) {
   isRemoteUpdate = true;
+  const path = (workspace.activePath || "").toLowerCase();
+  const isPython = path.endsWith(".py");
+  const isHuge = (code || "").length > 250 * 1024;
+  editor.setOption("mode", isPython ? "python" : null);
+  editor.setOption("lineWrapping", !isHuge);
   const cursor = editor.getCursor();
   editor.setValue(code);
   editor.setCursor(cursor);
@@ -746,8 +751,36 @@ btnLinkPc.addEventListener("click", async () => {
   }
 });
 
-// Strict allowed-extension & 5MB size-filtered folder import (rejects duplicates)
-btnImportFolder.addEventListener("click", () => folderInput.click());
+// Upload choice modal (Files vs Folder)
+const uploadChoiceModal = document.getElementById("upload-choice-modal");
+const btnUploadChoiceClose = document.getElementById("btn-upload-choice-close");
+const uploadChoiceTarget = document.getElementById("upload-choice-target");
+const btnUploadFilesPick = document.getElementById("btn-upload-files-pick");
+const btnUploadFolderPick = document.getElementById("btn-upload-folder-pick");
+
+btnImportFolder.addEventListener("click", () => {
+  uploadChoiceTarget.textContent = selectedFolder
+    ? `Upload into "${selectedFolder}/" — pick files (.py, .csv, .txt, .json) or an entire folder:`
+    : "Pick individual files (.py, .csv, .txt, .json) or an entire folder:";
+  uploadChoiceModal.classList.remove("hidden");
+});
+
+btnUploadChoiceClose.addEventListener("click", () => uploadChoiceModal.classList.add("hidden"));
+uploadChoiceModal.addEventListener("click", (e) => {
+  if (e.target === uploadChoiceModal) uploadChoiceModal.classList.add("hidden");
+});
+
+btnUploadFilesPick.addEventListener("click", () => {
+  uploadChoiceModal.classList.add("hidden");
+  fileInput.click();
+});
+
+btnUploadFolderPick.addEventListener("click", () => {
+  uploadChoiceModal.classList.add("hidden");
+  folderInput.click();
+});
+
+// Strict allowed-extension & 5MB size-filtered folder import (rejects duplicate files)
 folderInput.addEventListener("change", async (e) => {
   const picked = Array.from(e.target.files || []);
   e.target.value = "";
@@ -759,7 +792,6 @@ folderInput.addEventListener("change", async (e) => {
   let firstImportedPath = null;
   let maxImportedBytes = 0;
   let largestImportedName = null;
-  const existingFolders = getAllFolderSet();
 
   for (const file of picked) {
     const relPath = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
@@ -780,14 +812,6 @@ folderInput.addEventListener("change", async (e) => {
       duplicates.push(relPath);
       continue;
     }
-    const slashIdx = relPath.lastIndexOf("/");
-    if (slashIdx !== -1) {
-      const topFolder = relPath.slice(0, slashIdx);
-      if (existingFolders.has(topFolder) && imported === 0) {
-        duplicates.push(topFolder + "/");
-        continue;
-      }
-    }
 
     const text = await file.text();
     workspace.files[relPath] = text;
@@ -798,6 +822,7 @@ folderInput.addEventListener("change", async (e) => {
       largestImportedName = file.name;
     }
 
+    const slashIdx = relPath.lastIndexOf("/");
     if (slashIdx !== -1) {
       const folder = relPath.slice(0, slashIdx);
       if (!workspace.folders.includes(folder)) workspace.folders.push(folder);
@@ -987,40 +1012,60 @@ btnExportZip.addEventListener("click", async () => {
   exportModal.classList.add("hidden");
 });
 
-// Open .py / .txt / .csv / .json file (up to 5 MB)
+// Open / Upload one or more .py / .txt / .csv / .json files (up to 5 MB)
 btnOpen.addEventListener("click", () => fileInput.click());
-fileInput.addEventListener("change", (e) => {
-  const file = e.target.files[0];
+fileInput.addEventListener("change", async (e) => {
+  const picked = Array.from(e.target.files || []);
   e.target.value = "";
-  if (!file) return;
-  if (!isAllowedFileName(file.name)) {
-    appendConsole(`Skipped "${file.name}": only .py, .txt, .csv, .json files are allowed.\n`, "log-stderr");
-    return;
-  }
-  if (file.size > MAX_LOCAL_FILE_BYTES) {
-    appendConsole(`Skipped "${file.name}": file exceeds 5 MB limit.\n`, "log-stderr");
-    return;
-  }
-  const reader = new FileReader();
-  reader.onload = async (ev) => {
-    if (workspace.files.hasOwnProperty(file.name)) {
-      await showDialogModal({
-        title: "Can't be done",
-        message: `"${file.name}" already exists in the workspace.`,
-        confirmText: "OK",
-        danger: true,
-        hideCancel: true
-      });
-      return;
+  if (picked.length === 0) return;
+
+  const prefix = selectedFolder ? selectedFolder + "/" : "";
+  let imported = 0;
+  let firstPath = null;
+  let maxBytes = 0;
+  let largestName = null;
+  const duplicates = [];
+
+  for (const file of picked) {
+    if (!isAllowedFileName(file.name)) {
+      appendConsole(`Skipped "${file.name}": only .py, .txt, .csv, .json files are allowed.\n`, "log-stderr");
+      continue;
     }
-    workspace.files[file.name] = ev.target.result;
+    if (file.size > MAX_LOCAL_FILE_BYTES) {
+      appendConsole(`Skipped "${file.name}": file exceeds 5 MB limit.\n`, "log-stderr");
+      continue;
+    }
+    const targetPath = prefix + file.name;
+    if (workspace.files.hasOwnProperty(targetPath)) {
+      duplicates.push(targetPath);
+      continue;
+    }
+    workspace.files[targetPath] = await file.text();
+    imported++;
+    if (!firstPath) firstPath = targetPath;
+    if (file.size > maxBytes) {
+      maxBytes = file.size;
+      largestName = file.name;
+    }
+  }
+
+  if (imported > 0) {
     workspace.needsSync = Boolean(fbDb && currentUser);
-    switchActiveFile(file.name);
+    switchActiveFile(firstPath);
     refreshSaveButtonUI();
     if (fbDb && currentUser) scheduleCloudSave();
-    maybeShowLargeFileWarning(file.size, file.name);
-  };
-  reader.readAsText(file);
+    maybeShowLargeFileWarning(maxBytes, largestName);
+  }
+
+  if (duplicates.length > 0) {
+    await showDialogModal({
+      title: "Can't be done",
+      message: `Skipped duplicate file(s): ${duplicates.slice(0, 3).join(", ")}${duplicates.length > 3 ? "…" : ""}`,
+      confirmText: "OK",
+      danger: true,
+      hideCancel: true
+    });
+  }
 });
 
 // ==========================================
