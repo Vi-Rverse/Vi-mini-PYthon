@@ -1969,7 +1969,11 @@ async function sendGeminiTurn(userText, displayText = null) {
               text: "You are a concise, helpful Python tutor for an IITM BS student. Always point out the exact line number(s) where an error or bug occurs, explain why it happened simply, and show the exact fixed line(s)."
             }]
           },
-          contents: geminiChatHistory
+          contents: geminiChatHistory,
+          generationConfig: {
+            maxOutputTokens: 1500,
+            temperature: 0.3
+          }
         })
       }
     );
@@ -1977,7 +1981,12 @@ async function sendGeminiTurn(userText, displayText = null) {
     if (!resp.ok) {
       throw new Error(data.error?.message || `HTTP ${resp.status}`);
     }
-    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "No response returned.";
+    const candidate = data.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
+    let reply = parts.map((p) => p.text || "").join("").trim() || "No response returned.";
+    if (candidate?.finishReason === "MAX_TOKENS") {
+      reply += "\n\n(Cut off at token limit — send 'continue' for the rest.)";
+    }
     geminiChatHistory.push({ role: "model", parts: [{ text: reply }] });
     thinkingBubble.textContent = reply;
     aiChatMessages.scrollTop = aiChatMessages.scrollHeight;
