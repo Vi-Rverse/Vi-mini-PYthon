@@ -1186,6 +1186,7 @@ function appendConsole(text, className = "log-stdout") {
 
 function clearConsole() {
   consoleOutput.innerHTML = "";
+  plotCounter = 0;
   lastPythonError = null;
   if (btnExplainError) btnExplainError.classList.add("hidden");
 }
@@ -1369,6 +1370,7 @@ let pyWorker = null;
 let pyReady = false;
 let isRunning = false;
 let workerReqId = 0;
+let plotCounter = 0;
 const workerCallbacks = new Map();
 let pendingStdin = null; // { id, prompt }
 
@@ -1443,11 +1445,30 @@ function startPythonWorker() {
       return;
     }
     if (msg.type === "image") {
+      plotCounter++;
+      const plotIndex = plotCounter;
+      const wrap = document.createElement("div");
+      wrap.className = "console-plot-wrap";
+
       const img = document.createElement("img");
       img.src = msg.dataUrl;
-      img.alt = "Matplotlib plot";
+      img.alt = `Matplotlib plot ${plotIndex}`;
       img.className = "console-image";
-      consoleOutput.appendChild(img);
+
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "btn btn-xs btn-ghost console-plot-dl";
+      dlBtn.textContent = "⬇ Download PNG";
+      dlBtn.addEventListener("click", () => {
+        const a = document.createElement("a");
+        a.href = msg.dataUrl;
+        a.download = `graph-${plotIndex}.png`;
+        a.click();
+      });
+
+      wrap.appendChild(img);
+      wrap.appendChild(dlBtn);
+      consoleOutput.appendChild(wrap);
       consoleOutput.scrollTop = consoleOutput.scrollHeight;
       if (!paneOutput.classList.contains("active")) {
         outputBadge.classList.remove("hidden");

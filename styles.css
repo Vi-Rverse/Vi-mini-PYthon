@@ -572,14 +572,26 @@ html, body {
   white-space: pre-wrap;
 }
 
+.console-plot-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0;
+}
+
 .console-image {
   display: block;
   max-width: 100%;
   height: auto;
   border-radius: 8px;
-  margin: 8px 0;
+  margin: 0;
   background: #ffffff;
   border: 1px solid var(--border);
+}
+
+.console-plot-dl {
+  font-size: 12px;
 }
 
 /* AI Tutor Chat Modal */
