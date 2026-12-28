@@ -1522,9 +1522,14 @@ btnHfTest.addEventListener("click", async () => {
     const resp = await fetch(`${normalized}/health`, { method: "GET" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
-    hfTestStatus.style.color = "var(--success)";
-    const authNote = data.authRequired ? " • Token required" : " • Public";
-    hfTestStatus.textContent = `Connected! Python ${data.python || "3"} ready${authNote}`;
+    if (data.authRequired && !hfTokenInput.value.trim()) {
+      hfTestStatus.style.color = "var(--warning)";
+      hfTestStatus.textContent = `Connected (Python ${data.python || "3"}), but this server requires a Runner Token!`;
+    } else {
+      hfTestStatus.style.color = "var(--success)";
+      const authNote = data.authRequired ? " • Token set" : " • Public";
+      hfTestStatus.textContent = `Connected! Python ${data.python || "3"} ready${authNote}`;
+    }
   } catch (err) {
     hfTestStatus.style.color = "var(--error)";
     hfTestStatus.textContent = `Connection failed: ${err.message}. Check URL & ensure Space is Running and Public.`;
@@ -1541,7 +1546,7 @@ hfForm.addEventListener("submit", (e) => {
   if (mode === "cloud" && !url) {
     hfTestStatus.classList.remove("hidden");
     hfTestStatus.style.color = "var(--error)";
-    hfTestStatus.textContent = "Enter your Hugging Face Space URL to enable Cloud mode.";
+    hfTestStatus.textContent = "Enter your Cloud Runner URL to enable Cloud mode.";
     return;
   }
   hfConfig = { mode, url, token };
