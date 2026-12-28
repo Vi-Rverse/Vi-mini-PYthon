@@ -1,7 +1,8 @@
 const LEGACY_STORAGE_KEY = "pypocket_saved_code";
 const WORKSPACE_KEY = "mini_python_workspace_v1";
 const ALLOWED_EXTS = [".py", ".txt", ".csv", ".json"];
-const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024; // 5 MB max local file (for CSV/TXT)
+const MAX_LOCAL_FILE_BYTES = 5 * 1024 * 1024; // 5 MB max cloud-syncable file
+const MAX_DEVICE_ONLY_BYTES = 200 * 1024 * 1024; // 200 MB max local-only file (e.g. 101 MB CSV on PC)
 const LARGE_WARN_BYTES = 500 * 1024; // 500 KB threshold for showing large-file tips popup
 const MAX_FILE_BYTES = 200 * 1024; // 200 KB max per file for cloud sync
 const MAX_WORKSPACE_BYTES = 800 * 1024; // 800 KB total cloud workspace limit
@@ -208,6 +209,81 @@ function loadWorkspace() {
 let workspace = loadWorkspace();
 let selectedFolder = "";
 const collapsedFolders = new Set();
+const deviceLargeFiles = new Map(); // path -> { size, fileHandle?, bytes? }
+let remoteDeviceOnlyMeta = {}; // path -> { size } from another device via Firestore
+
+function formatByteSize(bytes) {
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+  return bytes + " B";
+}
+
+function getLocalDeviceOnlyMeta() {
+  const out = {};
+  for (const [p, entry] of deviceLargeFiles.entries()) {
+    out[p] = { size: entry.size };
+  }
+  return out;
+}
+
+async function getDeviceBinaryFilesMap() {
+  const out = {};
+  for (const [p, entry] of deviceLargeFiles.entries()) {
+    if (entry.bytes) {
+      out[p] = entry.bytes;
+    } else if (entry.fileHandle) {
+      try {
+        const f = await entry.fileHandle.getFile();
+        out[p] = new Uint8Array(await f.arrayBuffer());
+      } catch (_) {}
+    }
+  }
+  return out;
+}
+
+async function writeLinkedPcFile(relPath, content) {
+  if (!linkedDirHandle) return;
+  try {
+    const parts = relPath.split("/");
+    let dir = linkedDirHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: true });
+    }
+    const fileHandle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(content);
+    await writable.close();
+  } catch (_) {}
+}
+
+async function ingestWorkerOutputs(outputs, binaryOutputs) {
+  let changed = false;
+  const createdNames = [];
+  for (const [relPath, text] of Object.entries(outputs || {})) {
+    if (workspace.files[relPath] !== text) {
+      workspace.files[relPath] = text;
+      deviceLargeFiles.delete(relPath);
+      await writeLinkedPcFile(relPath, text);
+      changed = true;
+      createdNames.push(relPath);
+    }
+  }
+  for (const [relPath, u8] of Object.entries(binaryOutputs || {})) {
+    if (!u8) continue;
+    deviceLargeFiles.set(relPath, { size: u8.byteLength, bytes: u8 });
+    await writeLinkedPcFile(relPath, u8);
+    changed = true;
+    createdNames.push(relPath);
+  }
+  if (changed) {
+    workspace.needsSync = Boolean(fbDb && currentUser);
+    persistWorkspaceLocally();
+    refreshSaveButtonUI();
+    renderFileTree();
+    if (fbDb && currentUser) scheduleCloudSave();
+    appendConsole(`Saved output file(s): ${createdNames.join(", ")}\n`, "log-info");
+  }
+}
 
 function openLargeFilesDB() {
   return new Promise((resolve, reject) => {
@@ -346,11 +422,12 @@ const editor = CodeMirror.fromTextArea(document.getElementById("code-editor"), {
 });
 
 let isRemoteUpdate = false;
-function setEditorValueSilently(code) {
+function setEditorValueSilently(code, { readOnly = false } = {}) {
   isRemoteUpdate = true;
   const path = (workspace.activePath || "").toLowerCase();
-  const isPython = path.endsWith(".py");
+  const isPython = !readOnly && path.endsWith(".py");
   const isHuge = (code || "").length > 250 * 1024;
+  editor.setOption("readOnly", readOnly);
   editor.setOption("mode", isPython ? "python" : null);
   editor.setOption("lineWrapping", !isHuge);
   const cursor = editor.getCursor();
@@ -379,7 +456,7 @@ function refreshSaveButtonUI() {
 refreshSaveButtonUI();
 
 editor.on("change", () => {
-  if (isRemoteUpdate) return;
+  if (isRemoteUpdate || editor.getOption("readOnly")) return;
   workspace.files[workspace.activePath] = editor.getValue();
   workspace.needsSync = Boolean(fbDb && currentUser);
   persistWorkspaceLocally();
@@ -393,13 +470,57 @@ editor.on("change", () => {
 // ==========================================
 // VS Code-style File Tree Rendering & Actions
 // ==========================================
-function switchActiveFile(path) {
+async function switchActiveFile(path) {
+  if (deviceLargeFiles.has(path)) {
+    const entry = deviceLargeFiles.get(path);
+    workspace.activePath = path;
+    const slashIdx = path.lastIndexOf("/");
+    selectedFolder = slashIdx !== -1 ? path.slice(0, slashIdx) : "";
+    activeFilePathEl.textContent = `${path} (${formatByteSize(entry.size)} • local only)`;
+    let preview = "";
+    try {
+      if (entry.fileHandle) {
+        const f = await entry.fileHandle.getFile();
+        preview = await f.slice(0, 32768).text();
+      } else if (entry.bytes) {
+        preview = new TextDecoder().decode(entry.bytes.subarray(0, 32768));
+      }
+    } catch (_) {}
+    setEditorValueSilently(
+      preview + `\n\n--- Preview truncated (${formatByteSize(entry.size)} local-only file; read-only in editor, available to Python) ---`,
+      { readOnly: true }
+    );
+    renderFileTree();
+    if (window.innerWidth <= 768) {
+      fileSidebar.classList.add("collapsed");
+      switchMobilePane("editor");
+    }
+    return;
+  }
+
+  if (remoteDeviceOnlyMeta.hasOwnProperty(path)) {
+    const meta = remoteDeviceOnlyMeta[path];
+    const sizeText = formatByteSize(meta.size || 0);
+    activeFilePathEl.textContent = `${path} (${sizeText} • local on another device)`;
+    setEditorValueSilently(
+      `# "${path}" (${sizeText}) is a large file saved locally on another device.\n# It cannot be viewed or synced here, though your Python scripts remain synced.`,
+      { readOnly: true }
+    );
+    await showDialogModal({
+      title: "Large File on Another Device",
+      message: `Since "${path}" is a large file (${sizeText}), it is available locally on another device and cannot be viewed here.`,
+      confirmText: "OK",
+      hideCancel: true
+    });
+    return;
+  }
+
   if (!workspace.files.hasOwnProperty(path)) return;
   workspace.activePath = path;
   const slashIdx = path.lastIndexOf("/");
   selectedFolder = slashIdx !== -1 ? path.slice(0, slashIdx) : "";
   activeFilePathEl.textContent = path;
-  setEditorValueSilently(workspace.files[path]);
+  setEditorValueSilently(workspace.files[path], { readOnly: false });
   persistWorkspaceLocally();
   renderFileTree();
 
@@ -411,8 +532,14 @@ function switchActiveFile(path) {
 
 function renderFileTree() {
   fileTreeEl.innerHTML = "";
+  const allFilePaths = new Set([
+    ...Object.keys(workspace.files),
+    ...deviceLargeFiles.keys(),
+    ...Object.keys(remoteDeviceOnlyMeta)
+  ]);
+
   const folderSet = new Set(workspace.folders);
-  for (const path of Object.keys(workspace.files)) {
+  for (const path of allFilePaths) {
     const parts = path.split("/");
     for (let i = 1; i < parts.length; i++) {
       folderSet.add(parts.slice(0, i).join("/"));
@@ -420,22 +547,34 @@ function renderFileTree() {
   }
 
   const allFolders = Array.from(folderSet).sort();
-  const rootFiles = Object.keys(workspace.files)
+  const rootFiles = Array.from(allFilePaths)
     .filter((p) => !p.includes("/"))
     .sort();
 
   function createFileRow(path, depth) {
+    const isDeviceLarge = deviceLargeFiles.has(path);
+    const isRemoteOnly = !isDeviceLarge && !workspace.files.hasOwnProperty(path) && remoteDeviceOnlyMeta.hasOwnProperty(path);
+
     const row = document.createElement("div");
-    row.className = "tree-item" + (path === workspace.activePath ? " active" : "");
+    row.className = "tree-item" + (path === workspace.activePath ? " active" : "") + (isRemoteOnly ? " tree-item-remote" : "");
     row.style.paddingLeft = `${12 + depth * 14}px`;
 
     const name = path.includes("/") ? path.slice(path.lastIndexOf("/") + 1) : path;
     const label = document.createElement("span");
     label.className = "tree-label";
-    label.textContent = `🐍 ${name}`;
+    if (isRemoteOnly) {
+      label.textContent = `💻 ${name} (${formatByteSize(remoteDeviceOnlyMeta[path].size || 0)})`;
+      row.title = "Large file available locally on another device";
+    } else if (isDeviceLarge) {
+      label.textContent = `💾 ${name} (${formatByteSize(deviceLargeFiles.get(path).size)})`;
+      row.title = "Large local-only file on this device";
+    } else {
+      const icon = name.toLowerCase().endsWith(".py") ? "🐍" : "📄";
+      label.textContent = `${icon} ${name}`;
+    }
     row.appendChild(label);
 
-    if (Object.keys(workspace.files).length > 1) {
+    if (!isRemoteOnly && (Object.keys(workspace.files).length > 1 || isDeviceLarge)) {
       const del = document.createElement("button");
       del.className = "tree-delete";
       del.title = `Delete ${name}`;
@@ -444,16 +583,17 @@ function renderFileTree() {
         e.stopPropagation();
         const confirmed = await showDialogModal({
           title: "Delete File",
-          message: `Are you sure you want to delete "${path}"? This cannot be undone.`,
+          message: `Are you sure you want to remove "${path}" from workspace?`,
           confirmText: "Delete",
           danger: true
         });
         if (!confirmed) return;
         delete workspace.files[path];
+        deviceLargeFiles.delete(path);
         if (workspace.activePath === path) {
-          workspace.activePath = Object.keys(workspace.files)[0];
+          workspace.activePath = Object.keys(workspace.files)[0] || "main.py";
           activeFilePathEl.textContent = workspace.activePath;
-          setEditorValueSilently(workspace.files[workspace.activePath]);
+          setEditorValueSilently(workspace.files[workspace.activePath] || "", { readOnly: false });
         }
         workspace.needsSync = Boolean(fbDb && currentUser);
         persistWorkspaceLocally();
@@ -528,7 +668,7 @@ function renderFileTree() {
     fileTreeEl.appendChild(folderRow);
 
     if (!isCollapsed) {
-      const folderFiles = Object.keys(workspace.files)
+      const folderFiles = Array.from(allFilePaths)
         .filter((p) => p.startsWith(folder + "/") && !p.slice(folder.length + 1).includes("/"))
         .sort();
       for (const fPath of folderFiles) {
@@ -646,21 +786,6 @@ btnNewFolder.addEventListener("click", async () => {
 // Real PC Folder Linking (Desktop Chrome / Edge File System Access API)
 let linkedDirHandle = null;
 
-async function writeLinkedPcFile(relPath, content) {
-  if (!linkedDirHandle) return;
-  try {
-    const parts = relPath.split("/");
-    let dir = linkedDirHandle;
-    for (let i = 0; i < parts.length - 1; i++) {
-      dir = await dir.getDirectoryHandle(parts[i], { create: true });
-    }
-    const fileHandle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
-    const writable = await fileHandle.createWritable();
-    await writable.write(content);
-    await writable.close();
-  } catch (_) {}
-}
-
 const largeFileModal = document.getElementById("large-file-modal");
 const largeWarnSummary = document.getElementById("large-warn-summary");
 const btnLargeWarnClose = document.getElementById("btn-large-warn-close");
@@ -698,12 +823,18 @@ async function readLinkedDirectoryRecursive(dirHandle, prefix = "", stats = { im
         continue;
       }
       const file = await handle.getFile();
-      if (file.size > MAX_LOCAL_FILE_BYTES) {
+      if (file.size > MAX_DEVICE_ONLY_BYTES) {
         stats.skipped++;
         continue;
       }
       const relPath = prefix ? `${prefix}/${name}` : name;
-      workspace.files[relPath] = await file.text();
+      if (file.size > MAX_LOCAL_FILE_BYTES) {
+        deviceLargeFiles.set(relPath, { size: file.size, fileHandle: handle });
+        delete workspace.files[relPath];
+      } else {
+        workspace.files[relPath] = await file.text();
+        deviceLargeFiles.delete(relPath);
+      }
       stats.imported++;
       if (!stats.first) stats.first = relPath;
       if (file.size > stats.maxBytes) {
@@ -804,17 +935,21 @@ folderInput.addEventListener("change", async (e) => {
       skipped++;
       continue;
     }
-    if (file.size > MAX_LOCAL_FILE_BYTES) {
+    if (file.size > MAX_DEVICE_ONLY_BYTES) {
       skipped++;
       continue;
     }
-    if (workspace.files.hasOwnProperty(relPath)) {
+    if (workspace.files.hasOwnProperty(relPath) || deviceLargeFiles.has(relPath)) {
       duplicates.push(relPath);
       continue;
     }
 
-    const text = await file.text();
-    workspace.files[relPath] = text;
+    if (file.size > MAX_LOCAL_FILE_BYTES) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      deviceLargeFiles.set(relPath, { size: file.size, bytes });
+    } else {
+      workspace.files[relPath] = await file.text();
+    }
     imported++;
     if (!firstImportedPath) firstImportedPath = relPath;
     if (file.size > maxImportedBytes) {
@@ -1031,16 +1166,21 @@ fileInput.addEventListener("change", async (e) => {
       appendConsole(`Skipped "${file.name}": only .py, .txt, .csv, .json files are allowed.\n`, "log-stderr");
       continue;
     }
-    if (file.size > MAX_LOCAL_FILE_BYTES) {
-      appendConsole(`Skipped "${file.name}": file exceeds 5 MB limit.\n`, "log-stderr");
+    if (file.size > MAX_DEVICE_ONLY_BYTES) {
+      appendConsole(`Skipped "${file.name}": file exceeds 200 MB limit.\n`, "log-stderr");
       continue;
     }
     const targetPath = prefix + file.name;
-    if (workspace.files.hasOwnProperty(targetPath)) {
+    if (workspace.files.hasOwnProperty(targetPath) || deviceLargeFiles.has(targetPath)) {
       duplicates.push(targetPath);
       continue;
     }
-    workspace.files[targetPath] = await file.text();
+    if (file.size > MAX_LOCAL_FILE_BYTES) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      deviceLargeFiles.set(targetPath, { size: file.size, bytes });
+    } else {
+      workspace.files[targetPath] = await file.text();
+    }
     imported++;
     if (!firstPath) firstPath = targetPath;
     if (file.size > maxBytes) {
@@ -1219,17 +1359,20 @@ async function runPythonCode() {
   const activeDir = workspace.activePath.includes("/")
     ? workspace.activePath.slice(0, workspace.activePath.lastIndexOf("/"))
     : "";
+  const binaryFiles = await getDeviceBinaryFilesMap();
 
   const res = await sendToWorker({
     type: "run",
     code,
     dirPath: activeDir,
-    files: workspace.files
+    files: workspace.files,
+    binaryFiles
   });
 
   if (res.type === "run-done") {
     lastPythonError = null;
     btnExplainError.classList.add("hidden");
+    await ingestWorkerOutputs(res.outputs, res.binaryOutputs);
     appendConsole(`\n--- Finished in ${res.elapsed}s ---\n`, "log-info");
   } else if (res.type === "error") {
     lastPythonError = { code, error: res.message };
@@ -1645,13 +1788,17 @@ async function runTerminalCommand(rawCmd) {
     }
     setRunningUI(true);
     const targetDir = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    const binaryFiles = await getDeviceBinaryFilesMap();
     const res = await sendToWorker({
       type: "run",
       code: workspace.files[target],
       dirPath: targetDir,
-      files: workspace.files
+      files: workspace.files,
+      binaryFiles
     });
-    if (res.type === "error") {
+    if (res.type === "run-done") {
+      await ingestWorkerOutputs(res.outputs, res.binaryOutputs);
+    } else if (res.type === "error") {
       appendConsole(`${res.message}\n`, "log-stderr");
     }
     clearStdinMode();
@@ -1679,9 +1826,13 @@ async function runTerminalCommand(rawCmd) {
 
   // Otherwise execute as interactive Python REPL expression/statement
   setRunningUI(true);
-  const res = await sendToWorker({ type: "repl", code: cmd, files: workspace.files });
-  if (res.type === "repl-done" && res.result !== null && res.result !== undefined) {
-    appendConsole(res.result + "\n", "log-stdout");
+  const binaryFiles = await getDeviceBinaryFilesMap();
+  const res = await sendToWorker({ type: "repl", code: cmd, files: workspace.files, binaryFiles });
+  if (res.type === "repl-done") {
+    if (res.result !== null && res.result !== undefined) {
+      appendConsole(res.result + "\n", "log-stdout");
+    }
+    await ingestWorkerOutputs(res.outputs, res.binaryOutputs);
   } else if (res.type === "error") {
     lastPythonError = { code: cmd, error: res.message };
     btnExplainError.classList.remove("hidden");
@@ -1768,6 +1919,16 @@ if (isFirebaseConfigured) {
           const remoteLargeMeta = (data.largeFileMeta && typeof data.largeFileMeta === "object")
             ? data.largeFileMeta
             : {};
+          const incomingDeviceMeta = (data.deviceOnlyMeta && typeof data.deviceOnlyMeta === "object")
+            ? data.deviceOnlyMeta
+            : {};
+          const nextRemoteOnly = {};
+          for (const [dPath, dMeta] of Object.entries(incomingDeviceMeta)) {
+            if (!deviceLargeFiles.has(dPath) && !workspace.files.hasOwnProperty(dPath)) {
+              nextRemoteOnly[dPath] = dMeta;
+            }
+          }
+          remoteDeviceOnlyMeta = nextRemoteOnly;
           if (data.files && typeof data.files === "object" && Object.keys(data.files).length > 0) {
             const mergedFiles = { ...data.files };
             // Preserve local large files still in remoteLargeMeta (matching hash) or never synced yet
@@ -1823,6 +1984,8 @@ if (isFirebaseConfigured) {
               setEditorValueSilently(workspace.files[workspace.activePath] || "");
               renderFileTree();
               refreshSaveButtonUI();
+            } else {
+              renderFileTree();
             }
             btnAuth.textContent = "Synced ✓";
           } else if (typeof data.code === "string") {
@@ -1850,6 +2013,7 @@ if (isFirebaseConfigured) {
       authUserInfo.classList.add("hidden");
       syncedLargeHashes.clear();
       lastRemoteLargeMeta = {};
+      remoteDeviceOnlyMeta = {};
       refreshSaveButtonUI();
     }
   });
@@ -2089,6 +2253,7 @@ async function saveToCloudNow() {
       folders: workspace.folders,
       files: syncFiles,
       largeFileMeta,
+      deviceOnlyMeta: getLocalDeviceOnlyMeta(),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     });
     lastRemoteLargeMeta = largeFileMeta;

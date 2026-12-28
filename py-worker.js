@@ -2,23 +2,90 @@ importScripts("https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js");
 
 let pyodide = null;
 
-function syncFilesToFS(files) {
-  const root = "/home/pyodide";
-  for (const [relPath, content] of Object.entries(files || {})) {
-    const parts = relPath.split("/");
-    let cur = root;
-    for (let i = 0; i < parts.length - 1; i++) {
-      cur += "/" + parts[i];
-      try {
-        pyodide.FS.mkdir(cur);
-      } catch (_) {}
-    }
-    pyodide.FS.writeFile(`${root}/${relPath}`, content, { encoding: "utf8" });
+const ALLOWED_EXTS = [".py", ".txt", ".csv", ".json"];
+function isAllowedExt(name) {
+  const lower = (name || "").toLowerCase();
+  return ALLOWED_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function ensureDir(dirPath) {
+  const parts = dirPath.split("/").filter(Boolean);
+  let cur = "";
+  for (const p of parts) {
+    cur += "/" + p;
+    try {
+      pyodide.FS.mkdir(cur);
+    } catch (_) {}
   }
 }
 
-async function prepareEnv(dirPath, files, reloadMods) {
-  syncFilesToFS(files);
+function syncFilesToFS(files, binaryFiles) {
+  const root = "/home/pyodide";
+  for (const [relPath, content] of Object.entries(files || {})) {
+    const slashIdx = relPath.lastIndexOf("/");
+    if (slashIdx !== -1) ensureDir(`${root}/${relPath.slice(0, slashIdx)}`);
+    pyodide.FS.writeFile(`${root}/${relPath}`, content, { encoding: "utf8" });
+  }
+  for (const [relPath, u8] of Object.entries(binaryFiles || {})) {
+    if (!u8) continue;
+    const slashIdx = relPath.lastIndexOf("/");
+    if (slashIdx !== -1) ensureDir(`${root}/${relPath.slice(0, slashIdx)}`);
+    pyodide.FS.writeFile(`${root}/${relPath}`, u8);
+  }
+}
+
+function collectOutputsFromFS(inputFiles, inputBinaryFiles) {
+  const root = "/home/pyodide";
+  const outputs = {};
+  const binaryOutputs = {};
+  const MAX_TEXT_OUT = 5 * 1024 * 1024;
+  const MAX_BIN_OUT = 200 * 1024 * 1024;
+
+  function walk(dir, prefix) {
+    let entries = [];
+    try {
+      entries = pyodide.FS.readdir(dir);
+    } catch (_) {
+      return;
+    }
+    for (const name of entries) {
+      if (name === "." || name === "..") continue;
+      const full = `${dir}/${name}`;
+      const rel = prefix ? `${prefix}/${name}` : name;
+      let stat;
+      try {
+        stat = pyodide.FS.stat(full);
+      } catch (_) {
+        continue;
+      }
+      if (pyodide.FS.isDir(stat.mode)) {
+        if (name.startsWith(".")) continue;
+        walk(full, rel);
+      } else if (isAllowedExt(name)) {
+        if (stat.size > MAX_BIN_OUT) continue;
+        if (stat.size > MAX_TEXT_OUT) {
+          const origBin = inputBinaryFiles && inputBinaryFiles[rel];
+          if (origBin && origBin.byteLength === stat.size) continue;
+          try {
+            binaryOutputs[rel] = pyodide.FS.readFile(full);
+          } catch (_) {}
+        } else {
+          try {
+            const text = pyodide.FS.readFile(full, { encoding: "utf8" });
+            if (!inputFiles || inputFiles[rel] !== text) {
+              outputs[rel] = text;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+  }
+  walk(root, "");
+  return { outputs, binaryOutputs };
+}
+
+async function prepareEnv(dirPath, files, binaryFiles, reloadMods) {
+  syncFilesToFS(files, binaryFiles);
   const fullDir = dirPath ? `/home/pyodide/${dirPath}` : "/home/pyodide";
   pyodide.globals.set("_active_dir", fullDir);
   pyodide.globals.set("_reload_mods", Boolean(reloadMods));
@@ -117,32 +184,34 @@ self.onmessage = async (e) => {
   if (msg.type === "run") {
     const start = performance.now();
     try {
-      await prepareEnv(msg.dirPath, msg.files, true);
+      await prepareEnv(msg.dirPath, msg.files, msg.binaryFiles, true);
       await loadAllWorkspaceImports(msg.code, msg.files);
       await pyodide.runPythonAsync(msg.code);
+      const { outputs, binaryOutputs } = collectOutputsFromFS(msg.files, msg.binaryFiles);
       const elapsed = ((performance.now() - start) / 1000).toFixed(2);
-      self.postMessage({ type: "run-done", id: msg.id, elapsed });
+      self.postMessage({ type: "run-done", id: msg.id, elapsed, outputs, binaryOutputs });
     } catch (err) {
       self.postMessage({ type: "error", id: msg.id, message: err.message });
     }
   } else if (msg.type === "repl") {
     try {
-      syncFilesToFS(msg.files);
+      syncFilesToFS(msg.files, msg.binaryFiles);
       await loadAllWorkspaceImports(msg.code, msg.files);
       const result = await pyodide.runPythonAsync(msg.code);
+      const { outputs, binaryOutputs } = collectOutputsFromFS(msg.files, msg.binaryFiles);
       let text = null;
       if (result !== undefined && result !== null) {
         const s = typeof result.toString === "function" ? result.toString() : String(result);
         if (s !== "None") text = s;
         if (typeof result.destroy === "function") result.destroy();
       }
-      self.postMessage({ type: "repl-done", id: msg.id, result: text });
+      self.postMessage({ type: "repl-done", id: msg.id, result: text, outputs, binaryOutputs });
     } catch (err) {
       self.postMessage({ type: "error", id: msg.id, message: err.message });
     }
   } else if (msg.type === "chdir") {
     try {
-      await prepareEnv(msg.dirPath, msg.files, false);
+      await prepareEnv(msg.dirPath, msg.files, msg.binaryFiles, false);
     } catch (_) {}
   } else if (msg.type === "pip") {
     try {

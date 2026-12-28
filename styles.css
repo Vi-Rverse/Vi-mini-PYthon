@@ -389,6 +389,11 @@ html, body {
   color: var(--text);
 }
 
+.tree-item-remote {
+  opacity: 0.72;
+  font-style: italic;
+}
+
 .tree-label {
   display: flex;
   align-items: center;
