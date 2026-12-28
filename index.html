@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=31" />
+  <link rel="stylesheet" href="styles.css?v=32" />
 </head>
 <body>
   <div class="app-shell">
@@ -44,7 +44,7 @@
         </select>
 
         <button id="btn-open" class="btn btn-ghost" title="Open .py, .txt, .csv, or .json file">Open</button>
-        <input id="file-input" type="file" accept=".py,.txt,.csv,.json" multiple hidden />
+        <input id="file-input" type="file" multiple hidden />
 
         <button id="btn-manual-save" class="btn btn-icon btn-ghost is-saved" title="Saved" aria-label="Save code">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -317,6 +317,7 @@
       <div class="oauth-buttons">
         <button type="button" id="btn-link-files-pick" class="btn btn-primary">Link Files (.py, .csv, .txt, .json)</button>
         <button type="button" id="btn-link-folder-pick" class="btn btn-ghost">Link Entire Folder</button>
+        <button type="button" id="btn-unlink-pc" class="btn btn-danger hidden">Unlink PC</button>
       </div>
     </div>
   </div>
@@ -331,6 +332,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=31"></script>
+  <script src="app.js?v=32"></script>
 </body>
 </html>

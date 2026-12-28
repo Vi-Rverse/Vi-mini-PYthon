@@ -251,7 +251,11 @@ async function writeLinkedPcFile(relPath, content) {
       return;
     }
     if (!linkedDirHandle) return;
-    const parts = relPath.split("/");
+    let localPath = relPath;
+    if (linkedDirPrefix && localPath.startsWith(linkedDirPrefix + "/")) {
+      localPath = localPath.slice(linkedDirPrefix.length + 1);
+    }
+    const parts = localPath.split("/");
     let dir = linkedDirHandle;
     for (let i = 0; i < parts.length - 1; i++) {
       dir = await dir.getDirectoryHandle(parts[i], { create: true });
@@ -597,6 +601,8 @@ function renderFileTree() {
         if (!confirmed) return;
         delete workspace.files[path];
         deviceLargeFiles.delete(path);
+        linkedFileHandles.delete(path);
+        updateLinkPcButtonState();
         if (workspace.activePath === path) {
           workspace.activePath = Object.keys(workspace.files)[0] || "main.py";
           activeFilePathEl.textContent = workspace.activePath;
@@ -646,6 +652,17 @@ function renderFileTree() {
       for (const p of Object.keys(workspace.files)) {
         if (p.startsWith(folder + "/")) delete workspace.files[p];
       }
+      for (const p of Array.from(deviceLargeFiles.keys())) {
+        if (p.startsWith(folder + "/")) deviceLargeFiles.delete(p);
+      }
+      for (const p of Array.from(linkedFileHandles.keys())) {
+        if (p.startsWith(folder + "/")) linkedFileHandles.delete(p);
+      }
+      if (linkedDirHandle && (folder === linkedDirPrefix || linkedDirPrefix.startsWith(folder + "/"))) {
+        linkedDirHandle = null;
+        linkedDirPrefix = "";
+      }
+      updateLinkPcButtonState();
       if (Object.keys(workspace.files).length === 0) {
         workspace.files["main.py"] = EXAMPLES.hello;
       }
@@ -792,7 +809,25 @@ btnNewFolder.addEventListener("click", async () => {
 
 // Real PC File & Folder Linking (Desktop Chrome / Edge File System Access API)
 let linkedDirHandle = null;
+let linkedDirPrefix = "";
 const linkedFileHandles = new Map();
+
+function updateLinkPcButtonState() {
+  const hasLinkedFiles = linkedFileHandles.size > 0;
+  const hasLinkedDir = Boolean(linkedDirHandle);
+  if (hasLinkedDir || hasLinkedFiles) {
+    btnLinkPc.style.borderColor = "var(--success)";
+    btnLinkPc.style.color = "var(--success)";
+    const parts = [];
+    if (hasLinkedDir) parts.push(`Folder: ${linkedDirHandle.name}`);
+    if (hasLinkedFiles) parts.push(`${linkedFileHandles.size} file(s)`);
+    btnLinkPc.title = `Linked to PC (${parts.join(", ")}) — click to manage/unlink`;
+  } else {
+    btnLinkPc.style.borderColor = "";
+    btnLinkPc.style.color = "";
+    btnLinkPc.title = "Link PC Files / Folder (Desktop Chrome/Edge)";
+  }
+}
 
 const largeFileModal = document.getElementById("large-file-modal");
 const largeWarnSummary = document.getElementById("large-warn-summary");
@@ -859,6 +894,7 @@ const btnLinkChoiceClose = document.getElementById("btn-link-choice-close");
 const linkChoiceTarget = document.getElementById("link-choice-target");
 const btnLinkFilesPick = document.getElementById("btn-link-files-pick");
 const btnLinkFolderPick = document.getElementById("btn-link-folder-pick");
+const btnUnlinkPc = document.getElementById("btn-unlink-pc");
 
 btnLinkPc.addEventListener("click", async () => {
   if (typeof window.showDirectoryPicker !== "function" && typeof window.showOpenFilePicker !== "function") {
@@ -870,10 +906,28 @@ btnLinkPc.addEventListener("click", async () => {
     });
     return;
   }
-  linkChoiceTarget.textContent = selectedFolder
-    ? `Link into "${selectedFolder}/" — edits save straight back to your PC disk (up to 200 MB local):`
-    : "Link individual files or a whole folder directly to your PC disk (up to 200 MB local):";
+  const isLinked = Boolean(linkedDirHandle) || linkedFileHandles.size > 0;
+  btnUnlinkPc.classList.toggle("hidden", !isLinked);
+  if (isLinked) {
+    const info = [];
+    if (linkedDirHandle) info.push(`folder "${linkedDirHandle.name}"`);
+    if (linkedFileHandles.size > 0) info.push(`${linkedFileHandles.size} file(s)`);
+    linkChoiceTarget.textContent = `Currently linked to PC ${info.join(" & ")}. Edits save directly to your PC disk.`;
+  } else {
+    linkChoiceTarget.textContent = selectedFolder
+      ? `Link into "${selectedFolder}/" — edits save straight back to your PC disk (up to 200 MB local):`
+      : "Link individual files or a whole folder directly to your PC disk (up to 200 MB local):";
+  }
   linkChoiceModal.classList.remove("hidden");
+});
+
+btnUnlinkPc.addEventListener("click", () => {
+  linkedDirHandle = null;
+  linkedDirPrefix = "";
+  linkedFileHandles.clear();
+  updateLinkPcButtonState();
+  linkChoiceModal.classList.add("hidden");
+  appendConsole("Unlinked PC files/folder.\n", "log-info");
 });
 
 btnLinkChoiceClose.addEventListener("click", () => linkChoiceModal.classList.add("hidden"));
@@ -888,15 +942,7 @@ btnLinkFilesPick.addEventListener("click", async () => {
     return;
   }
   try {
-    const handles = await window.showOpenFilePicker({
-      multiple: true,
-      types: [
-        {
-          description: "Python & Data Files (.py, .csv, .txt, .json)",
-          accept: { "text/plain": [".py", ".csv", ".txt", ".json"] }
-        }
-      ]
-    });
+    const handles = await window.showOpenFilePicker({ multiple: true });
     const prefix = selectedFolder ? selectedFolder + "/" : "";
     let imported = 0;
     let skipped = 0;
@@ -932,9 +978,8 @@ btnLinkFilesPick.addEventListener("click", async () => {
       await switchActiveFile(firstPath);
       refreshSaveButtonUI();
       if (fbDb && currentUser) scheduleCloudSave();
-      btnLinkPc.style.borderColor = "var(--success)";
-      btnLinkPc.style.color = "var(--success)";
     }
+    updateLinkPcButtonState();
     appendConsole(
       `Linked ${imported} PC file(s)` +
       (skipped > 0 ? ` (skipped ${skipped} unsupported or >200MB file(s)).\n` : ".\n"),
@@ -956,7 +1001,11 @@ btnLinkFolderPick.addEventListener("click", async () => {
   }
   try {
     linkedDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
-    const stats = await readLinkedDirectoryRecursive(linkedDirHandle);
+    linkedDirPrefix = linkedDirHandle.name;
+    if (!workspace.folders.includes(linkedDirPrefix)) {
+      workspace.folders.push(linkedDirPrefix);
+    }
+    const stats = await readLinkedDirectoryRecursive(linkedDirHandle, linkedDirPrefix);
     if (stats.imported > 0) {
       workspace.needsSync = Boolean(fbDb && currentUser);
       await switchActiveFile(stats.first);
@@ -965,8 +1014,7 @@ btnLinkFolderPick.addEventListener("click", async () => {
     } else {
       renderFileTree();
     }
-    btnLinkPc.style.borderColor = "var(--success)";
-    btnLinkPc.style.color = "var(--success)";
+    updateLinkPcButtonState();
     appendConsole(
       `Linked PC folder "${linkedDirHandle.name}": loaded ${stats.imported} file(s)` +
       (stats.skipped > 0 ? ` (skipped ${stats.skipped} unsupported or >200MB item(s)).\n` : ".\n"),
@@ -1826,6 +1874,17 @@ async function runTerminalCommand(rawCmd) {
       for (const p of Object.keys(workspace.files)) {
         if (p.startsWith(target + "/")) delete workspace.files[p];
       }
+      for (const p of Array.from(deviceLargeFiles.keys())) {
+        if (p.startsWith(target + "/")) deviceLargeFiles.delete(p);
+      }
+      for (const p of Array.from(linkedFileHandles.keys())) {
+        if (p.startsWith(target + "/")) linkedFileHandles.delete(p);
+      }
+      if (linkedDirHandle && (target === linkedDirPrefix || linkedDirPrefix.startsWith(target + "/"))) {
+        linkedDirHandle = null;
+        linkedDirPrefix = "";
+      }
+      updateLinkPcButtonState();
       if (Object.keys(workspace.files).length === 0) workspace.files["main.py"] = EXAMPLES.hello;
       if (!workspace.files[workspace.activePath]) {
         workspace.activePath = Object.keys(workspace.files)[0];
