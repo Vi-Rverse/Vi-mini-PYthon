@@ -13,7 +13,7 @@
   <!-- CodeMirror 5 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
-  <link rel="stylesheet" href="styles.css?v=21" />
+  <link rel="stylesheet" href="styles.css?v=23" />
 </head>
 <body>
   <div class="app-shell">
@@ -157,6 +157,8 @@
         <div class="pane-header">
           <span class="pane-title">Console &amp; Terminal</span>
           <div class="pane-actions">
+            <button id="btn-explain-error" class="btn btn-xs btn-ai hidden" title="Ask Gemini AI to explain the last error">✨ Explain Error</button>
+            <button id="btn-ai-key" class="btn btn-xs btn-ghost" title="Set Gemini API Key">AI Key</button>
             <button id="btn-clear-output" class="btn btn-xs btn-ghost">Clear</button>
           </div>
         </div>
@@ -229,6 +231,26 @@
     </div>
   </div>
 
+  <!-- Gemini API Key Modal -->
+  <div id="gemini-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gemini-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="gemini-title" class="modal-title">Gemini AI Key</h2>
+        <button id="btn-gemini-close" class="btn btn-xs btn-ghost" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-subtitle">
+        <strong>100% FREE</strong> with any Google account (no credit card needed)! Get your free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--accent);">aistudio.google.com/apikey</a>. Saved only in your browser.
+      </p>
+      <form id="gemini-form" class="modal-form">
+        <input id="gemini-key-input" type="password" class="field-input" placeholder="AIza..." autocomplete="off" />
+        <div class="modal-actions">
+          <button type="button" id="btn-gemini-clear" class="btn btn-ghost">Clear Key</button>
+          <button type="submit" class="btn btn-primary">Save Key</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
@@ -239,6 +261,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-  <script src="app.js?v=21"></script>
+  <script src="app.js?v=23"></script>
 </body>
 </html>

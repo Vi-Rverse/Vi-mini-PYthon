@@ -165,6 +165,22 @@ html, body {
   background: #b91c1c;
 }
 
+.btn-ai {
+  background: rgba(168, 85, 247, 0.2);
+  color: #e9d5ff;
+  border: 1px solid rgba(168, 85, 247, 0.55);
+}
+
+.btn-ai:hover:not(:disabled) {
+  background: rgba(168, 85, 247, 0.35);
+}
+
+.pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .btn-ghost {
   background: rgba(148, 163, 184, 0.1);
   color: var(--text);
@@ -535,6 +551,20 @@ html, body {
 .log-cmd {
   color: #a5f3fc;
   font-weight: 600;
+}
+
+.log-ai {
+  display: block;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(168, 85, 247, 0.1);
+  border-left: 3px solid #a855f7;
+  color: #f3e8ff;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
 }
 
 .console-image {

@@ -82,6 +82,8 @@ const statusText = statusPill.querySelector(".status-text");
 const btnRun = document.getElementById("btn-run");
 const btnStop = document.getElementById("btn-stop");
 const btnClearOutput = document.getElementById("btn-clear-output");
+const btnExplainError = document.getElementById("btn-explain-error");
+const btnAiKey = document.getElementById("btn-ai-key");
 const btnManualSave = document.getElementById("btn-manual-save");
 const btnSave = document.getElementById("btn-save");
 const btnOpen = document.getElementById("btn-open");
@@ -825,6 +827,8 @@ function appendConsole(text, className = "log-stdout") {
 
 function clearConsole() {
   consoleOutput.innerHTML = "";
+  lastPythonError = null;
+  if (btnExplainError) btnExplainError.classList.add("hidden");
 }
 
 btnClearOutput.addEventListener("click", clearConsole);
@@ -1133,8 +1137,12 @@ async function runPythonCode() {
   });
 
   if (res.type === "run-done") {
+    lastPythonError = null;
+    btnExplainError.classList.add("hidden");
     appendConsole(`\n--- Finished in ${res.elapsed}s ---\n`, "log-info");
   } else if (res.type === "error") {
+    lastPythonError = { code, error: res.message };
+    btnExplainError.classList.remove("hidden");
     appendConsole(`\n${res.message}\n`, "log-stderr");
   }
   clearStdinMode();
@@ -1584,6 +1592,8 @@ async function runTerminalCommand(rawCmd) {
   if (res.type === "repl-done" && res.result !== null && res.result !== undefined) {
     appendConsole(res.result + "\n", "log-stdout");
   } else if (res.type === "error") {
+    lastPythonError = { code: cmd, error: res.message };
+    btnExplainError.classList.remove("hidden");
     appendConsole(`${res.message}\n`, "log-stderr");
   }
   clearStdinMode();
@@ -1837,6 +1847,92 @@ btnGoogleLogin.addEventListener("click", () => {
 btnGithubLogin.addEventListener("click", () => {
   signInWithProvider(new firebase.auth.GithubAuthProvider());
 });
+
+// ==========================================
+// Gemini AI "Explain Error" Integration
+// ==========================================
+const GEMINI_KEY_STORAGE = "mini_python_gemini_key";
+const geminiModal = document.getElementById("gemini-modal");
+const btnGeminiClose = document.getElementById("btn-gemini-close");
+const geminiForm = document.getElementById("gemini-form");
+const geminiKeyInput = document.getElementById("gemini-key-input");
+const btnGeminiClear = document.getElementById("btn-gemini-clear");
+
+let lastPythonError = null;
+
+function openGeminiModal() {
+  geminiKeyInput.value = localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+  geminiModal.classList.remove("hidden");
+  setTimeout(() => geminiKeyInput.focus(), 20);
+}
+
+btnAiKey.addEventListener("click", openGeminiModal);
+btnGeminiClose.addEventListener("click", () => geminiModal.classList.add("hidden"));
+geminiModal.addEventListener("click", (e) => {
+  if (e.target === geminiModal) geminiModal.classList.add("hidden");
+});
+
+geminiForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const key = geminiKeyInput.value.trim();
+  if (key) {
+    localStorage.setItem(GEMINI_KEY_STORAGE, key);
+    appendConsole("Gemini API key saved locally.\n", "log-info");
+  }
+  geminiModal.classList.add("hidden");
+  if (key && lastPythonError) {
+    explainLastError();
+  }
+});
+
+btnGeminiClear.addEventListener("click", () => {
+  localStorage.removeItem(GEMINI_KEY_STORAGE);
+  geminiKeyInput.value = "";
+  geminiModal.classList.add("hidden");
+  appendConsole("Gemini API key cleared.\n", "log-info");
+});
+
+async function explainLastError() {
+  if (!lastPythonError) return;
+  const apiKey = localStorage.getItem(GEMINI_KEY_STORAGE);
+  if (!apiKey) {
+    openGeminiModal();
+    return;
+  }
+
+  btnExplainError.disabled = true;
+  btnExplainError.textContent = "Thinking…";
+  try {
+    const prompt =
+      "You are a concise Python tutor for a student. Explain why this Python error happened and show the exact fix in 3-5 short lines.\n\n" +
+      "Code:\n```python\n" + lastPythonError.code.slice(0, 3000) + "\n```\n\n" +
+      "Error:\n" + lastPythonError.error.slice(0, 1500);
+
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }]
+        })
+      }
+    );
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error?.message || `HTTP ${resp.status}`);
+    }
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "No explanation returned.";
+    appendConsole(`✨ Gemini Explanation:\n${text}\n`, "log-ai");
+  } catch (err) {
+    appendConsole(`Gemini error: ${err.message}\n`, "log-stderr");
+  } finally {
+    btnExplainError.disabled = false;
+    btnExplainError.textContent = "✨ Explain Error";
+  }
+}
+
+btnExplainError.addEventListener("click", explainLastError);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
